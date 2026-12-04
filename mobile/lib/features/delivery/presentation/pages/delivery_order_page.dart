@@ -8,6 +8,7 @@ import '../../domain/repositories/delivery_repository.dart';
 import '../cubit/delivery_order_cubit.dart';
 import '../cubit/delivery_order_state.dart';
 import '../widgets/delivery_prototype_widgets.dart';
+import '../widgets/delivery_map.dart';
 
 class DeliveryOrderPage extends StatelessWidget {
   const DeliveryOrderPage({super.key, required this.orderId, this.seed});
@@ -131,6 +132,23 @@ class _OrderView extends StatelessWidget {
         ),
         const SizedBox(height: 12),
         _RouteCard(state: state),
+        const SizedBox(height: 12),
+        DeliveryMap(
+          points: [
+            for (final point in state.route?.waypoints ?? <DeliveryWaypoint>[])
+              DeliveryMapPoint(
+                point.lat,
+                point.lng,
+                pickup: point.type.toUpperCase() == 'PICKUP',
+              ),
+            if (order.deliveryLatitude != null &&
+                order.deliveryLongitude != null)
+              DeliveryMapPoint(
+                order.deliveryLatitude!,
+                order.deliveryLongitude!,
+              ),
+          ],
+        ),
         const SizedBox(height: 12),
         _Actions(order: order, busy: state.isBusy),
         if (state.isBusy) ...[

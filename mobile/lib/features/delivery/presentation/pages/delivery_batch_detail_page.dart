@@ -7,6 +7,7 @@ import '../../domain/repositories/delivery_repository.dart';
 import '../cubit/delivery_batch_cubit.dart';
 import '../cubit/delivery_batch_state.dart';
 import '../widgets/delivery_prototype_widgets.dart';
+import '../widgets/delivery_map.dart';
 
 class DeliveryBatchDetailPage extends StatelessWidget {
   const DeliveryBatchDetailPage({super.key, required this.batchId});
@@ -89,6 +90,17 @@ class _BatchDetailView extends StatelessWidget {
               ],
             ),
           ),
+        ),
+        const SizedBox(height: 16),
+        DeliveryMap(
+          points: [
+            for (final stop in batch.pickupSequence)
+              if (stop.hasUsableCoordinates)
+                DeliveryMapPoint(stop.lat!, stop.lng!, pickup: true),
+            for (final stop in batch.deliverySequence)
+              if (stop.hasUsableCoordinates)
+                DeliveryMapPoint(stop.lat!, stop.lng!),
+          ],
         ),
         const SizedBox(height: 16),
         if (nextStop != null) ...[

@@ -1,5 +1,39 @@
 # Foodya Mobile
 
+## Goong maps in Delivery
+
+Order and batch details render the Goong vector basemap using MapLibre on Android
+and iOS. Known pickup and delivery coordinates are shown as orange and green
+markers. Invalid/zero coordinates are omitted. No straight-line route is inferred
+from the markers. When no coordinates exist, the map shows a Ho Chi Minh City
+overview, explicitly labeled as an overview.
+
+Create a **Maptiles Key** in the Goong dashboard (https://account.goong.io/).
+This differs from the backend REST API key used for routing and distance matrices.
+Do not place the backend REST key in the Flutter app.
+
+Copy `.env.example` to `.env` if you do not already have one. Set the Maptiles Key
+alongside your API base URL:
+
+```dotenv
+FOODYA_GOONG_MAPTILES_KEY=your_maptiles_key
+```
+
+Then run from `mobile/`:
+
+```powershell
+flutter run --dart-define-from-file=.env
+```
+
+For release builds, pass the same define file to `flutter build appbundle` or
+`flutter build ipa`. The local file is ignored by Git. The map key is a client
+credential and is included in the app build; apply the supported Goong key
+restrictions for your application. Flutter reads `.env` at build time; it is not
+automatically loaded by a plain `flutter run`. A key change requires rebuilding the app.
+The style URL is configured in `lib/core/config/goong_map_config.dart`.
+Missing keys show an unavailable state; map initialization failures time out
+with a retry action. Live tile loading requires a valid key and device network.
+
 Initial Flutter scaffold for Foodya mobile with one app and role-based login switch for Customer and Merchant.
 
 ## Stack
