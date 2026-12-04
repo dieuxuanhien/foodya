@@ -59,6 +59,12 @@ class _BatchDetailView extends StatelessWidget {
     if (batch == null) {
       return const _BatchEmptyState();
     }
+    final remaining = batch.stops.where(
+      (stop) =>
+          stop.status != DeliveryStopStatus.delivered &&
+          stop.status != DeliveryStopStatus.failed,
+    );
+    final nextStop = remaining.isEmpty ? null : remaining.first;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -74,33 +80,27 @@ class _BatchDetailView extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  '${batch.stops.length} stops · ${((batch.totalDistanceMeters ?? 0) / 1000).toStringAsFixed(1)} km · ${((batch.totalDurationSeconds ?? 0) / 60).round()} min',
+                  '${batch.stops.length} stops · ${batch.totalDistanceMeters == null ? 'Distance unavailable' : '${(batch.totalDistanceMeters! / 1000).toStringAsFixed(1)} km'} · ${batch.totalDurationSeconds == null ? 'Time unavailable' : '${(batch.totalDurationSeconds! / 60).round()} min'}',
                 ),
                 const SizedBox(height: 14),
-                Container(
-                  height: 150,
-                  decoration: BoxDecoration(
-                    color:
-                        Theme.of(context).colorScheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: const Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.map_outlined, size: 38),
-                        SizedBox(height: 8),
-                        Text('Route visualization placeholder'),
-                        Text('Map routing is deferred to Phase 6'),
-                      ],
-                    ),
-                  ),
+                const Text(
+                  'Follow the ordered stops below for pickup and delivery.',
                 ),
               ],
             ),
           ),
         ),
         const SizedBox(height: 16),
+        if (nextStop != null) ...[
+          Text('Next stop', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 4),
+          Text(
+            nextStop.status == DeliveryStopStatus.pending
+                ? 'Pick up at ${nextStop.restaurantName}'
+                : 'Deliver to ${nextStop.deliveryAddress}',
+          ),
+          const SizedBox(height: 16),
+        ],
         Text('Ordered stops', style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 8),
         ...batch.stops.map(
@@ -111,8 +111,12 @@ class _BatchDetailView extends StatelessWidget {
         ),
         const SizedBox(height: 12),
         FilledButton.icon(
-          onPressed:
-              () => context.push('/delivery/batches/${batch.batchId}/manage'),
+          onPressed: () async {
+            await context.push('/delivery/batches/${batch.batchId}/manage');
+            if (context.mounted) {
+              await context.read<DeliveryBatchCubit>().load(batchId);
+            }
+          },
           icon: const Icon(Icons.route),
           label: const Text('Manage batch progress'),
         ),

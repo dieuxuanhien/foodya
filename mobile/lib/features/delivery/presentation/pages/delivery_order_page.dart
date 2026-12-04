@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../../core/formatters/vnd_currency_formatter.dart';
@@ -98,9 +99,32 @@ class _OrderView extends StatelessWidget {
                 Text(formatVndCurrency(order.totalAmount)),
                 const Divider(height: 24),
                 Text(
-                  order.deliveryAddress ??
-                      'Delivery address unavailable until a write response returns detail.',
+                  'Deliver to',
+                  style: Theme.of(context).textTheme.titleSmall,
                 ),
+                const SizedBox(height: 4),
+                Text(
+                  order.deliveryAddress?.trim().isNotEmpty == true
+                      ? order.deliveryAddress!
+                      : 'Address unavailable. Check the assignment before starting delivery.',
+                ),
+                if (order.deliveryAddress?.trim().isNotEmpty == true)
+                  TextButton.icon(
+                    onPressed: () async {
+                      await Clipboard.setData(
+                        ClipboardData(text: order.deliveryAddress!),
+                      );
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Delivery address copied'),
+                          ),
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.copy_outlined),
+                    label: const Text('Copy address for maps'),
+                  ),
               ],
             ),
           ),
@@ -131,7 +155,7 @@ class _RouteCard extends StatelessWidget {
         title: const Text('Planned route summary'),
         subtitle: Text(
           route == null
-              ? 'Route unavailable. Navigation is deferred to Phase 6.'
+              ? 'Route estimate unavailable. Use the delivery address above in your maps app.'
               : '${(route.distanceMeters / 1000).toStringAsFixed(1)} km · ${(route.durationSeconds / 60).round()} min · ${route.waypoints.length} waypoints',
         ),
       ),

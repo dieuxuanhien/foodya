@@ -16,6 +16,7 @@ class DeliveryBatchCubit extends Cubit<DeliveryBatchState> {
         status: DeliveryBatchViewStatus.loading,
         clearError: true,
         clearInfo: true,
+        clearPendingOrderId: true,
       ),
     );
     try {
@@ -37,10 +38,11 @@ class DeliveryBatchCubit extends Cubit<DeliveryBatchState> {
       );
     } catch (error) {
       if (isClosed) return;
-      final message = ApiErrorUiMessageMapper.mapAny(
-        error,
-        fallback: 'Unable to load this batch.',
-      ).message;
+      final message =
+          ApiErrorUiMessageMapper.mapAny(
+            error,
+            fallback: 'Unable to load this batch.',
+          ).message;
       emit(
         state.copyWith(
           status: DeliveryBatchViewStatus.failure,
@@ -69,6 +71,7 @@ class DeliveryBatchCubit extends Cubit<DeliveryBatchState> {
         status: DeliveryBatchViewStatus.actionPending,
         clearError: true,
         clearInfo: true,
+        pendingOrderId: orderId,
       ),
     );
     try {
@@ -94,6 +97,7 @@ class DeliveryBatchCubit extends Cubit<DeliveryBatchState> {
           status: DeliveryBatchViewStatus.ready,
           batch: updated,
           infoMessage: 'Batch progress updated.',
+          clearPendingOrderId: true,
         ),
       );
     } catch (error) {
@@ -107,6 +111,7 @@ class DeliveryBatchCubit extends Cubit<DeliveryBatchState> {
         state.copyWith(
           status: DeliveryBatchViewStatus.ready,
           errorMessage: message,
+          clearPendingOrderId: true,
         ),
       );
     }

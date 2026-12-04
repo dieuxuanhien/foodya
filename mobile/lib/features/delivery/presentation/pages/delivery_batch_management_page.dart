@@ -69,17 +69,50 @@ class _BatchManagementView extends StatelessWidget {
     }
     final batch = state.batch;
     if (batch == null) return const Text('No active batch to manage.');
+    final remaining = batch.stops.where(
+      (stop) =>
+          stop.status != DeliveryStopStatus.delivered &&
+          stop.status != DeliveryStopStatus.failed,
+    );
+    final nextStop = remaining.isEmpty ? null : remaining.first;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(batch.batchId, style: Theme.of(context).textTheme.titleLarge),
         const SizedBox(height: 12),
-        const _ProgressHeader(),
+        if (nextStop != null) ...[
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Next stop',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    nextStop.status == DeliveryStopStatus.pending
+                        ? 'Pick up at ${nextStop.restaurantName}'
+                        : 'Deliver to ${nextStop.deliveryAddress}',
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
+        _ProgressHeader(batch: batch),
         const SizedBox(height: 18),
         ...batch.stops.map(
           (stop) => Padding(
             padding: const EdgeInsets.only(bottom: 12),
-            child: _ManageStopCard(stop: stop, busy: state.isBusy),
+            child: _ManageStopCard(
+              stop: stop,
+              busy: state.isBusy,
+              pending: state.isBusy && state.pendingOrderId == stop.orderId,
+            ),
           ),
         ),
       ],
@@ -88,58 +121,59 @@ class _BatchManagementView extends StatelessWidget {
 }
 
 class _ProgressHeader extends StatelessWidget {
-  const _ProgressHeader();
+  const _ProgressHeader({required this.batch});
+  final DeliveryBatch batch;
   @override
-  Widget build(BuildContext context) => Card(
-    child: Padding(
-      padding: const EdgeInsets.all(16),
-      child: Row(
-        children: const [
-          Expanded(
-            child: _ProgressStep(icon: Icons.storefront, label: 'Pickup'),
-          ),
-          Icon(Icons.chevron_right),
-          Expanded(
-            child: _ProgressStep(
-              icon: Icons.delivery_dining,
-              label: 'Delivery',
+  Widget build(BuildContext context) {
+    final completed =
+        batch.stops
+            .where((stop) => stop.status == DeliveryStopStatus.delivered)
+            .length;
+    final pickedUp =
+        batch.stops
+            .where(
+              (stop) =>
+                  stop.status == DeliveryStopStatus.pickedUp ||
+                  stop.status == DeliveryStopStatus.delivering ||
+                  stop.status == DeliveryStopStatus.delivered,
+            )
+            .length;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Batch progress',
+              style: Theme.of(context).textTheme.titleMedium,
             ),
-          ),
-          Icon(Icons.chevron_right),
-          Expanded(
-            child: _ProgressStep(
-              icon: Icons.payments_outlined,
-              label: 'Payment',
+            const SizedBox(height: 8),
+            Text(
+              '$pickedUp of ${batch.stops.length} picked up · $completed delivered',
             ),
-          ),
-        ],
+            const SizedBox(height: 8),
+            LinearProgressIndicator(
+              value: batch.stops.isEmpty ? 0 : completed / batch.stops.length,
+              semanticsLabel:
+                  '$completed of ${batch.stops.length} deliveries complete',
+            ),
+          ],
+        ),
       ),
-    ),
-  );
-}
-
-class _ProgressStep extends StatelessWidget {
-  const _ProgressStep({required this.icon, required this.label});
-  final IconData icon;
-  final String label;
-  @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      Icon(icon),
-      const SizedBox(height: 4),
-      Text(
-        label,
-        textAlign: TextAlign.center,
-        style: Theme.of(context).textTheme.labelMedium,
-      ),
-    ],
-  );
+    );
+  }
 }
 
 class _ManageStopCard extends StatelessWidget {
-  const _ManageStopCard({required this.stop, required this.busy});
+  const _ManageStopCard({
+    required this.stop,
+    required this.busy,
+    required this.pending,
+  });
   final DeliveryStop stop;
   final bool busy;
+  final bool pending;
   @override
   Widget build(BuildContext context) {
     final cubit = context.read<DeliveryBatchCubit>();
@@ -160,6 +194,17 @@ class _ManageStopCard extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(stop.deliveryAddress),
+            const SizedBox(height: 4),
+            Text(
+              'Order ${stop.orderId} · ${switch (stop.status) {
+                DeliveryStopStatus.pending => 'Awaiting pickup',
+                DeliveryStopStatus.pickedUp => 'Picked up',
+                DeliveryStopStatus.delivering => 'On the way',
+                DeliveryStopStatus.delivered => 'Delivered',
+                DeliveryStopStatus.failed => 'Failed',
+                DeliveryStopStatus.unknown => 'Status unavailable',
+              }}',
+            ),
             const SizedBox(height: 12),
             Wrap(
               spacing: 8,
@@ -176,7 +221,7 @@ class _ManageStopCard extends StatelessWidget {
                   onPressed:
                       busy || !canDeliver
                           ? null
-                          : () => cubit.markDelivered(stop.orderId),
+                          : () => _confirmDelivered(context, cubit),
                   child: const Text('Delivered'),
                 ),
                 OutlinedButton(
@@ -188,10 +233,43 @@ class _ManageStopCard extends StatelessWidget {
                 ),
               ],
             ),
+            if (pending) ...[
+              const SizedBox(height: 12),
+              const LinearProgressIndicator(),
+            ],
           ],
         ),
       ),
     );
+  }
+
+  Future<void> _confirmDelivered(
+    BuildContext context,
+    DeliveryBatchCubit cubit,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder:
+          (dialogContext) => AlertDialog(
+            title: const Text('Mark delivery complete?'),
+            content: Text(
+              'Confirm delivery for ${stop.restaurantName}, order ${stop.orderId}, to ${stop.deliveryAddress}.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('Mark delivered'),
+              ),
+            ],
+          ),
+    );
+    if (confirmed == true && context.mounted) {
+      await cubit.markDelivered(stop.orderId);
+    }
   }
 
   Future<void> _reportFailure(
