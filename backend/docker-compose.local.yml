@@ -1,0 +1,18 @@
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+    volumes: !override
+      - foodya_verified_pg17:/var/lib/postgresql/data
+    ports: !override []
+  backend:
+    environment:
+      SERVER_PORT: "8080"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/postgres
+      SPRING_DATASOURCE_USERNAME: postgres
+    ports: !override
+      - "8081:8080"
+volumes:
+  foodya_verified_pg17:
