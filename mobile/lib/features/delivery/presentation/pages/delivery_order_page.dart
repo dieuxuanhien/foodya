@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../../core/formatters/vnd_currency_formatter.dart';
@@ -7,6 +8,7 @@ import '../../domain/repositories/delivery_repository.dart';
 import '../cubit/delivery_order_cubit.dart';
 import '../cubit/delivery_order_state.dart';
 import '../widgets/delivery_prototype_widgets.dart';
+import '../widgets/delivery_map.dart';
 
 class DeliveryOrderPage extends StatelessWidget {
   const DeliveryOrderPage({super.key, required this.orderId, this.seed});
@@ -98,15 +100,55 @@ class _OrderView extends StatelessWidget {
                 Text(formatVndCurrency(order.totalAmount)),
                 const Divider(height: 24),
                 Text(
-                  order.deliveryAddress ??
-                      'Delivery address unavailable until a write response returns detail.',
+                  'Deliver to',
+                  style: Theme.of(context).textTheme.titleSmall,
                 ),
+                const SizedBox(height: 4),
+                Text(
+                  order.deliveryAddress?.trim().isNotEmpty == true
+                      ? order.deliveryAddress!
+                      : 'Address unavailable. Check the assignment before starting delivery.',
+                ),
+                if (order.deliveryAddress?.trim().isNotEmpty == true)
+                  TextButton.icon(
+                    onPressed: () async {
+                      await Clipboard.setData(
+                        ClipboardData(text: order.deliveryAddress!),
+                      );
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Delivery address copied'),
+                          ),
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.copy_outlined),
+                    label: const Text('Copy address for maps'),
+                  ),
               ],
             ),
           ),
         ),
         const SizedBox(height: 12),
         _RouteCard(state: state),
+        const SizedBox(height: 12),
+        DeliveryMap(
+          points: [
+            for (final point in state.route?.waypoints ?? <DeliveryWaypoint>[])
+              DeliveryMapPoint(
+                point.lat,
+                point.lng,
+                pickup: point.type.toUpperCase() == 'PICKUP',
+              ),
+            if (order.deliveryLatitude != null &&
+                order.deliveryLongitude != null)
+              DeliveryMapPoint(
+                order.deliveryLatitude!,
+                order.deliveryLongitude!,
+              ),
+          ],
+        ),
         const SizedBox(height: 12),
         _Actions(order: order, busy: state.isBusy),
         if (state.isBusy) ...[
@@ -131,7 +173,7 @@ class _RouteCard extends StatelessWidget {
         title: const Text('Planned route summary'),
         subtitle: Text(
           route == null
-              ? 'Route unavailable. Navigation is deferred to Phase 6.'
+              ? 'Route estimate unavailable. Use the delivery address above in your maps app.'
               : '${(route.distanceMeters / 1000).toStringAsFixed(1)} km · ${(route.durationSeconds / 60).round()} min · ${route.waypoints.length} waypoints',
         ),
       ),

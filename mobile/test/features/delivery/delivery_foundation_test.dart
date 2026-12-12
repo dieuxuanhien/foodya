@@ -278,7 +278,10 @@ void main() {
       child: const DeliveryBatchDetailPage(batchId: 'active'),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Route visualization placeholder'), findsOneWidget);
+    expect(
+      find.text('Follow the ordered stops below for pickup and delivery.'),
+      findsOneWidget,
+    );
     expect(find.text('BATCH-DEMO-2404'), findsOneWidget);
 
     await _pumpDeliveryPage(
@@ -287,9 +290,16 @@ void main() {
       child: const DeliveryBatchManagementPage(batchId: 'active'),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Pickup'), findsOneWidget);
-    expect(find.text('Delivery'), findsOneWidget);
-    expect(find.text('Payment'), findsOneWidget);
+    expect(find.text('Batch progress'), findsOneWidget);
+    expect(find.text('1 of 2 picked up · 0 delivered'), findsOneWidget);
+    expect(find.text('Order demo-order-1 · Picked up'), findsOneWidget);
+    await tester.ensureVisible(find.text('Delivered').first);
+    await tester.tap(find.text('Delivered').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Mark delivery complete?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 of 2 picked up · 0 delivered'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

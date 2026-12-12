@@ -21,6 +21,32 @@ Spring Boot backend scaffold for Foodya with integration-ready configuration for
 
 ## Run
 
+### Local Docker stack
+
+From `backend/`, with `.env` configured:
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
+```
+
+The local override uses a dedicated PostgreSQL 17 volume with pgvector, Redis,
+and the backend at `http://localhost:8081`. It overrides the external database
+URL without changing `.env`. This database has its own migrated/seeded data;
+it does not contain your Supabase data. The runtime uses Ubuntu-based Java for
+the OR-Tools native library. Docker Compose 2.24.4+ is required for `!override`.
+
+Check `/health/live`, `/health/ready`, and `/swagger-ui.html` on port 8081.
+For Flutter web, set `FOODYA_API_BASE_URL=http://localhost:8081` and use web
+port 61679 (the default allowed CORS origin). Stop only these services with:
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.local.yml stop backend db redis
+```
+
+Do not remove unrelated orphan containers or existing database volumes.
+
+### Maven
+
 ```bash
 mvn spring-boot:run
 ```
