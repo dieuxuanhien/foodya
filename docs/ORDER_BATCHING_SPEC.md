@@ -27,22 +27,23 @@ Triển khai hệ thống **Order Batching** — ghép nhiều đơn hàng (2-4 
 
 **Điểm khác biệt quan trọng so với Phase 5 cũ**:
 
-| Aspect | Phase 5 cũ (Greedy) | Phase 5 mới (VRPPD-TW) |
-|--------|---------------------|------------------------|
-| Algorithm | Greedy nearest-neighbor | Google OR-Tools RoutingModel |
-| Optimality | ~85% optimal | ~95-98% optimal |
-| Distance Data | Haversine (đường chim bay) | Goong Distance Matrix v2 (đường thực tế) |
-| Route Planning | Chỉ tính detour | Tối ưu toàn bộ thứ tự pickup + delivery |
-| Time Windows | Không có | Có (30p từ khi đặt) |
-| Scalability | O(n²) per candidate | Chạy một lần solver cho toàn bộ eligible pool |
-| Pickup ↔ Delivery Pairing | Thủ công insertion | OR-Tools `AddPickupAndDelivery` constraint |
-| Batch Timing | Real-time per order | Batch window (mỗi 30-60s collect rồi solve) |
+| Aspect                     | Phase 5 cũ (Greedy)          | Phase 5 mới (VRPPD-TW)                            |
+| -------------------------- | ----------------------------- | -------------------------------------------------- |
+| Algorithm                  | Greedy nearest-neighbor       | Google OR-Tools RoutingModel                       |
+| Optimality                 | ~85% optimal                  | ~95-98% optimal                                    |
+| Distance Data              | Haversine (đường chim bay) | Goong Distance Matrix v2 (đường thực tế)      |
+| Route Planning             | Chỉ tính detour             | Tối ưu toàn bộ thứ tự pickup + delivery      |
+| Time Windows               | Không có                    | Có (30p từ khi đặt)                            |
+| Scalability                | O(n²) per candidate          | Chạy một lần solver cho toàn bộ eligible pool |
+| Pickup ↔ Delivery Pairing | Thủ công insertion          | OR-Tools `AddPickupAndDelivery` constraint       |
+| Batch Timing               | Real-time per order           | Batch window (mỗi 30-60s collect rồi solve)      |
 
 ### 1.3 Key Design Decision: Pre-computed Batching
 
 > **Đơn hàng được ghép batch HOÀN TOÀN TRƯỚC khi hiện lên tài xế.**
 >
 > Không có trường hợp tài xế đã nhận đơn mà có đơn mới ghép thêm vào đơn hiện tại. Khi tài xế nhận batch, batch đã finalized — biết trước:
+>
 > - Tất cả đơn hàng trong batch
 > - Thứ tự pickup tại các nhà hàng
 > - Thứ tự giao cho khách hàng
@@ -64,6 +65,7 @@ Customer đặt đơn → Order PENDING
 ```
 
 **Current assignment logic** (in `OrderLifecycleService.tryAutoAssignDriver()`):
+
 1. Khi merchant accept → trigger `DriverMatchingPort.findBestDriver()`
 2. H3 k-ring expansion: 1km → 3km → 6km từ nhà hàng
 3. Score: proximity(50%) + quality(20%) + capacity(20%) + freshness(10%)
@@ -73,13 +75,13 @@ Customer đặt đơn → Order PENDING
 
 ### 2.2 Current Data Model (Relevant Entities)
 
-| Entity | Table | Key Fields |
-|--------|-------|------------|
-| `Order` | `orders` | `id`, `restaurant_id`, `customer_user_id`, `driver_user_id`, `status`, `delivery_latitude`, `delivery_longitude`, `delivery_address`, `delivery_fee`, `total_amount`, `placed_at` |
-| `OrderItem` | `order_items` | `order_id`, `menu_item_id`, `quantity`, `line_total` |
-| `Restaurant` | `restaurants` | `id`, `latitude`, `longitude`, `h3_index_res9`, `max_delivery_km` |
-| `DriverOnlineSession` | `driver_online_sessions` | `driver_user_id`, `status`, `h3_index_res9`, `current_lat`, `current_lng`, `active_order_count`, `max_concurrent_orders` |
-| `OrderPayment` | `order_payments` | `order_id`, `payment_method`, `payment_status` |
+| Entity                  | Table                      | Key Fields                                                                                                                                                                                              |
+| ----------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Order`               | `orders`                 | `id`, `restaurant_id`, `customer_user_id`, `driver_user_id`, `status`, `delivery_latitude`, `delivery_longitude`, `delivery_address`, `delivery_fee`, `total_amount`, `placed_at` |
+| `OrderItem`           | `order_items`            | `order_id`, `menu_item_id`, `quantity`, `line_total`                                                                                                                                            |
+| `Restaurant`          | `restaurants`            | `id`, `latitude`, `longitude`, `h3_index_res9`, `max_delivery_km`                                                                                                                             |
+| `DriverOnlineSession` | `driver_online_sessions` | `driver_user_id`, `status`, `h3_index_res9`, `current_lat`, `current_lng`, `active_order_count`, `max_concurrent_orders`                                                                  |
+| `OrderPayment`        | `order_payments`         | `order_id`, `payment_method`, `payment_status`                                                                                                                                                    |
 
 ### 2.3 Current Goong Maps Integration
 
@@ -97,6 +99,7 @@ Customer đặt đơn → Order PENDING
 ### 3.1 Problem Formulation
 
 **Cho**:
+
 - Tập đơn hàng eligible `O = {o₁, o₂, ..., oₙ}` — các đơn ở status `ACCEPTED` chưa assign
 - Tập tài xế available `D = {d₁, d₂, ..., dₘ}` — driver online, `canAcceptOrder() = true`
 - Mỗi đơn `oᵢ` có:
@@ -108,15 +111,18 @@ Customer đặt đơn → Order PENDING
 - Distance/time matrix `T[i][j]` — thời gian di chuyển thực tế từ node `i` đến node `j` (từ Goong Distance Matrix v2)
 
 **Tìm**:
+
 - Assignment: đơn hàng nào → tài xế nào
 - Pickup sequence: thứ tự lấy hàng tại các nhà hàng
 - Delivery sequence: thứ tự giao cho khách
 - Estimated time cho mỗi node
 
 **Tối ưu** (objective):
+
 - Minimize tổng thời gian/quãng đường di chuyển của tất cả tài xế
 
 **Ràng buộc**:
+
 1. **Pickup trước Delivery**: Với mỗi đơn `oᵢ`, tài xế phải visit `pᵢ` trước `dᵢ`
 2. **Same vehicle**: `pᵢ` và `dᵢ` phải cùng tài xế
 3. **Time windows**: Mỗi node phải được visit trong khoảng time window
@@ -139,6 +145,7 @@ Mỗi driver `dⱼ` có depot node = vị trí hiện tại (`current_lat`, `cur
 ### 3.3 Distance Matrix từ Goong v2
 
 **API Call**: `GET https://rsapi.goong.io/v2/distancematrix`
+
 - `origins`: tất cả nodes (lat,lng)
 - `destinations`: tất cả nodes (lat,lng)
 - `vehicle`: `bike`
@@ -187,15 +194,15 @@ RoutingDimension timeDimension = routing.getMutableDimension("Time");
 for (int i = 0; i < orders.size(); i++) {
     int pickupIndex = manager.nodeToIndex(pickupNodes[i]);
     int deliveryIndex = manager.nodeToIndex(deliveryNodes[i]);
-    
+  
     routing.addPickupAndDelivery(pickupIndex, deliveryIndex);
-    
+  
     // Same vehicle constraint
     routing.solver().addConstraint(routing.solver().makeEquality(
         routing.vehicleVar(pickupIndex),
         routing.vehicleVar(deliveryIndex)
     ));
-    
+  
     // Precedence: pickup before delivery
     timeDimension.cumulVar(pickupIndex)
         .isLessOrEqual(timeDimension.cumulVar(deliveryIndex));
@@ -279,6 +286,7 @@ Assignment solution = routing.solveWithParameters(searchParams);
 ### 3.6 When NOT to Batch
 
 Chỉ batch khi có lợi. Nguyên tắc:
+
 - Nếu chỉ có 1 eligible order → assign single driver (dùng existing flow)
 - Nếu batch solution cho detour > `MAX_DETOUR_MINUTES` (15 phút) cho bất kỳ customer nào → tách ra single
 - Nếu tất cả nhà hàng cùng cluster nhưng khách ở hướng ngược nhau → không batch
@@ -287,6 +295,7 @@ Chỉ batch khi có lợi. Nguyên tắc:
 ### 3.7 Dynamic vs Static
 
 Mô hình là **"semi-dynamic"**:
+
 - Mỗi batch interval (30-60s), solver chạy với snapshot hiện tại
 - Đơn mới đến sau snapshot sẽ chờ batch interval tiếp theo
 - Đơn đã assign (batch đã finalized) KHÔNG bao giờ bị thay đổi
@@ -403,6 +412,7 @@ Thay đổi `OrderLifecycleService.merchantUpdateStatus()`:
 > PostgreSQL and H2 (PostgreSQL mode), because the integration test suite boots the schema on H2 and
 > Hibernate then validates it (`ddl-auto: validate`). Therefore the committed SQL deliberately avoids
 > Postgres-only constructs:
+>
 > - Primary keys are plain `UUID PRIMARY KEY` — the value is assigned in Java (`@PrePersist`), not by
 >   `gen_random_uuid()` (which H2 cannot parse).
 > - JSON payloads are stored as `TEXT` (H2 has no `JSONB` type); the JPA models declare
@@ -532,19 +542,19 @@ CREATE INDEX idx_dm_cache_lookup
 ```java
 // application/ports/out/DistanceMatrixPort.java
 public interface DistanceMatrixPort {
-    
+  
     /**
      * Returns a time matrix (seconds) between all pairs of locations.
      * Matrix[i][j] = travel time in seconds from locations[i] to locations[j].
      * Diagonal = 0.
      */
     long[][] getTimeMatrix(List<LatLng> locations, String vehicleType);
-    
+  
     /**
      * Returns a distance matrix (meters) between all pairs of locations.
      */
     long[][] getDistanceMatrix(List<LatLng> locations, String vehicleType);
-    
+  
     /**
      * Returns both time and distance matrices.
      */
@@ -557,16 +567,16 @@ public interface DistanceMatrixPort {
 ```java
 // infrastructure/adapter/integration/GoongDistanceMatrixAdapter.java
 public class GoongDistanceMatrixAdapter implements DistanceMatrixPort {
-    
+  
     // Goong limit: max 25 origins × 25 destinations per request
     private static final int GOONG_MAX_ELEMENTS = 25;
-    
+  
     @Override
     public DistanceMatrixResult getFullMatrix(List<LatLng> locations, String vehicleType) {
         int n = locations.size();
         long[][] timeMatrix = new long[n][n];
         long[][] distMatrix = new long[n][n];
-        
+      
         // Chunk locations into batches of GOONG_MAX_ELEMENTS
         // For n > 25, split into multiple API calls
         for (int originStart = 0; originStart < n; originStart += GOONG_MAX_ELEMENTS) {
@@ -576,7 +586,7 @@ public class GoongDistanceMatrixAdapter implements DistanceMatrixPort {
                 // Parse response and fill matrices
             }
         }
-        
+      
         return new DistanceMatrixResult(timeMatrix, distMatrix);
     }
 }
@@ -624,7 +634,7 @@ public String distanceMatrixRaw(String origins, String destinations, String vehi
 ```java
 // application/ports/out/VrpSolverPort.java
 public interface VrpSolverPort {
-    
+  
     /**
      * Solves the VRPPD-TW problem and returns the optimal batching solution.
      *
@@ -707,25 +717,25 @@ public record VrpRouteStop(
 ```java
 // infrastructure/adapter/OrToolsVrpSolverAdapter.java
 public class OrToolsVrpSolverAdapter implements VrpSolverPort {
-    
+  
     static {
         Loader.loadNativeLibraries(); // Load OR-Tools native libs
     }
-    
+  
     @Override
     public Optional<VrpSolution> solve(VrpProblem problem) {
         long startMs = System.currentTimeMillis();
-        
+      
         int numNodes = problem.timeMatrix().length;
         int numVehicles = problem.drivers().size();
         int[] depots = problem.drivers().stream()
             .mapToInt(VrpDriver::depotNodeIndex).toArray();
-        
+      
         RoutingIndexManager manager = new RoutingIndexManager(
             numNodes, numVehicles, depots, depots  // start=end=depot
         );
         RoutingModel routing = new RoutingModel(manager);
-        
+      
         // 1. Transit callback (time-based)
         int transitCbIndex = routing.registerTransitCallback((from, to) -> {
             int fromNode = manager.indexToNode((int) from);
@@ -733,7 +743,7 @@ public class OrToolsVrpSolverAdapter implements VrpSolverPort {
             return problem.timeMatrix()[fromNode][toNode];
         });
         routing.setArcCostEvaluatorOfAllVehicles(transitCbIndex);
-        
+      
         // 2. Time dimension
         routing.addDimension(transitCbIndex,
             1800,    // max slack (wait time): 30 min
@@ -742,14 +752,14 @@ public class OrToolsVrpSolverAdapter implements VrpSolverPort {
             "Time"
         );
         RoutingDimension timeDim = routing.getMutableDimension("Time");
-        
+      
         // 3. Pickup & Delivery constraints
         for (VrpOrder order : problem.orders()) {
             long pickupIdx = manager.nodeToIndex(order.pickupNodeIndex());
             long deliveryIdx = manager.nodeToIndex(order.deliveryNodeIndex());
-            
+          
             routing.addPickupAndDelivery(pickupIdx, deliveryIdx);
-            
+          
             // Same vehicle
             routing.solver().addConstraint(
                 routing.solver().makeEquality(
@@ -757,19 +767,19 @@ public class OrToolsVrpSolverAdapter implements VrpSolverPort {
                     routing.vehicleVar(deliveryIdx)
                 )
             );
-            
+          
             // Pickup before delivery
             timeDim.cumulVar(pickupIdx)
                 .isLessOrEqual(timeDim.cumulVar(deliveryIdx));
         }
-        
+      
         // 4. Time windows
         for (var entry : problem.timeWindows().entrySet()) {
             long index = manager.nodeToIndex(entry.getKey());
             long[] tw = entry.getValue();
             timeDim.cumulVar(index).setRange(tw[0], tw[1]);
         }
-        
+      
         // 5. Capacity dimension
         int[] demands = new int[numNodes]; // +1 pickup, -1 delivery, 0 depot
         for (VrpOrder order : problem.orders()) {
@@ -784,7 +794,7 @@ public class OrToolsVrpSolverAdapter implements VrpSolverPort {
         routing.addDimensionWithVehicleCapacity(
             demandCbIndex, 0, capacities, true, "Capacity"
         );
-        
+      
         // 6. Allow dropping nodes (if infeasible, skip some orders)
         long penalty = 100_000;  // high penalty for dropping
         for (VrpOrder order : problem.orders()) {
@@ -796,7 +806,7 @@ public class OrToolsVrpSolverAdapter implements VrpSolverPort {
                 penalty
             );
         }
-        
+      
         // 7. Search parameters
         RoutingSearchParameters params = RoutingSearchParameters.newBuilder()
             .mergeFrom(main.defaultRoutingSearchParameters())
@@ -806,13 +816,13 @@ public class OrToolsVrpSolverAdapter implements VrpSolverPort {
                 LocalSearchMetaheuristic.Value.GUIDED_LOCAL_SEARCH)
             .setTimeLimitMs(problem.solverTimeLimitMs())
             .build();
-        
+      
         // 8. Solve
         Assignment solution = routing.solveWithParameters(params);
         if (solution == null) {
             return Optional.empty();
         }
-        
+      
         // 9. Extract solution
         return Optional.of(extractSolution(
             routing, manager, solution, problem, 
@@ -850,11 +860,11 @@ public class OrderBatchingService implements OrderBatchingUseCase {
         // 1. Collect eligible orders (ACCEPTED, no driver, no batch)
         List<Order> eligibleOrders = orderManagementPort
             .findEligibleForBatching(/* status=ACCEPTED, batch_id=NULL */);
-        
+      
         if (eligibleOrders.isEmpty()) {
             return BatchCycleResult.empty();
         }
-        
+      
         // 2. Collect available drivers
         Set<String> orderH3Cells = collectH3CellsForOrders(eligibleOrders);
         Set<String> searchCells = expandH3Cells(orderH3Cells, searchRadiusKm);
@@ -863,28 +873,28 @@ public class OrderBatchingService implements OrderBatchingUseCase {
             .stream()
             .filter(DriverOnlineSession::canAcceptOrder)
             .toList();
-        
+      
         if (drivers.isEmpty()) {
             return BatchCycleResult.noDrivers();
         }
-        
+      
         // 3. Build location list & distance matrix
         List<LatLng> locations = buildLocationList(drivers, eligibleOrders);
         DistanceMatrixResult matrix = distanceMatrixPort
             .getFullMatrix(locations, "bike");
-        
+      
         // 4. Build VRP problem
         VrpProblem problem = buildVrpProblem(
             matrix, eligibleOrders, drivers, locations);
-        
+      
         // 5. Solve
         Optional<VrpSolution> solution = vrpSolverPort.solve(problem);
-        
+      
         if (solution.isEmpty()) {
             // Fallback: single-assign each order
             return fallbackSingleAssign(eligibleOrders);
         }
-        
+      
         // 6. Persist batches and notify
         return persistAndNotify(solution.get(), eligibleOrders, drivers);
     }
@@ -897,9 +907,9 @@ public class OrderBatchingService implements OrderBatchingUseCase {
 // infrastructure/scheduler/BatchSchedulerJob.java
 @Component
 public class BatchSchedulerJob {
-    
+  
     private final OrderBatchingUseCase orderBatchingUseCase;
-    
+  
     @Scheduled(fixedDelayString = "${foodya.batching.interval-ms:30000}")
     public void runBatchCycle() {
         try {
@@ -919,27 +929,27 @@ public class BatchSchedulerJob {
 
 ### 9.1 Driver Batch Endpoints
 
-| Method | Path | Description |
-|--------|------|-------------|
-| `GET` | `/api/v1/delivery/batches/active` | Lấy batch đang active của driver |
-| `GET` | `/api/v1/delivery/batches/{batchId}` | Chi tiết batch (pickup/delivery sequence, ETA) |
-| `POST` | `/api/v1/delivery/batches/{batchId}/orders/{orderId}/pickup` | Mark pickup complete cho 1 order |
-| `POST` | `/api/v1/delivery/batches/{batchId}/orders/{orderId}/delivery` | Mark delivery complete cho 1 order |
+| Method   | Path                                                             | Description                                     |
+| -------- | ---------------------------------------------------------------- | ----------------------------------------------- |
+| `GET`  | `/api/v1/delivery/batches/active`                              | Lấy batch đang active của driver             |
+| `GET`  | `/api/v1/delivery/batches/{batchId}`                           | Chi tiết batch (pickup/delivery sequence, ETA) |
+| `POST` | `/api/v1/delivery/batches/{batchId}/orders/{orderId}/pickup`   | Mark pickup complete cho 1 order                |
+| `POST` | `/api/v1/delivery/batches/{batchId}/orders/{orderId}/delivery` | Mark delivery complete cho 1 order              |
 
 ### 9.2 Customer Batch Endpoints
 
-| Method | Path | Description |
-|--------|------|-------------|
+| Method  | Path                                             | Description                                                    |
+| ------- | ------------------------------------------------ | -------------------------------------------------------------- |
 | `GET` | `/api/v1/customer/orders/{orderId}/batch-info` | Thông tin batch (ETA, thứ tự giao, tổng đơn trong batch) |
 
 ### 9.3 Admin Batch Endpoints
 
-| Method | Path | Description |
-|--------|------|-------------|
-| `GET` | `/api/v1/admin/batches` | List all batches (paginated, filterable) |
-| `GET` | `/api/v1/admin/batches/{batchId}` | Chi tiết batch |
-| `POST` | `/api/v1/admin/batches/trigger` | Manual trigger batch cycle |
-| `GET` | `/api/v1/admin/batches/stats` | Batch performance statistics |
+| Method   | Path                                | Description                              |
+| -------- | ----------------------------------- | ---------------------------------------- |
+| `GET`  | `/api/v1/admin/batches`           | List all batches (paginated, filterable) |
+| `GET`  | `/api/v1/admin/batches/{batchId}` | Chi tiết batch                          |
+| `POST` | `/api/v1/admin/batches/trigger`   | Manual trigger batch cycle               |
+| `GET`  | `/api/v1/admin/batches/stats`     | Batch performance statistics             |
 
 ### 9.4 Response DTOs
 
@@ -998,19 +1008,19 @@ Các key `batching.*` phải được khai báo trong `SystemParameterCatalog.de
 tự seed chúng vào bảng `system_parameters` khi khởi động, và cũng cho phép admin chỉnh sửa runtime qua API.
 Key không có trong catalog sẽ bị từ chối với lỗi "unknown parameter key".
 
-| Key | Default | Implemented? | Description |
-|-----|---------|--------------|-------------|
-| `batching.enabled` | `true` | ✅ | Master switch cho batching |
-| `batching.cooldown_seconds` | `10` | ✅ | Thời gian tối thiểu sau khi đơn ACCEPTED trước khi eligible for batch |
-| `batching.max_wait_for_batch_seconds` | `120` | ✅ | Max thời gian chờ batch trước khi fallback single |
-| `batching.search_radius_km` | `10` | ✅ | Bán kính tìm driver (H3 k-ring expansion) |
-| `batching.pickup_service_time_seconds` | `300` | ✅ | Thời gian chờ tại nhà hàng (5 phút) |
-| `batching.delivery_service_time_seconds` | `180` | ✅ | Thời gian giao tại nhà khách (3 phút) |
-| `batching.max_delivery_time_minutes` | `45` | ✅ | Max time window (phút từ route start) |
-| `batching.solver_time_limit_ms` | `3000` | ✅ | OR-Tools solver time limit |
-| `batching.interval_seconds` | `30` | ⚠️ Aspirational | Tần suất batch cycle — hiện dùng tick cố định `foodya.batching.cycle-interval-ms` (mặc định 10s); cadence thực tế điều khiển bằng `batching.cooldown_seconds` |
-| `batching.max_batch_size` | `4` | ⚠️ Aspirational | Max đơn per batch — chưa được enforce trong service |
-| `batching.max_detour_minutes` | `15` | ⚠️ Aspirational | Max detour — chưa được enforce |
+| Key                                        | Default  | Implemented?      | Description                                                                                                                                                                        |
+| ------------------------------------------ | -------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `batching.enabled`                       | `true` | ✅                | Master switch cho batching                                                                                                                                                         |
+| `batching.cooldown_seconds`              | `10`   | ✅                | Thời gian tối thiểu sau khi đơn ACCEPTED trước khi eligible for batch                                                                                                       |
+| `batching.max_wait_for_batch_seconds`    | `120`  | ✅                | Max thời gian chờ batch trước khi fallback single                                                                                                                              |
+| `batching.search_radius_km`              | `10`   | ✅                | Bán kính tìm driver (H3 k-ring expansion)                                                                                                                                       |
+| `batching.pickup_service_time_seconds`   | `300`  | ✅                | Thời gian chờ tại nhà hàng (5 phút)                                                                                                                                          |
+| `batching.delivery_service_time_seconds` | `180`  | ✅                | Thời gian giao tại nhà khách (3 phút)                                                                                                                                         |
+| `batching.max_delivery_time_minutes`     | `45`   | ✅                | Max time window (phút từ route start)                                                                                                                                            |
+| `batching.solver_time_limit_ms`          | `3000` | ✅                | OR-Tools solver time limit                                                                                                                                                         |
+| `batching.interval_seconds`              | `30`   | ⚠️ Aspirational | Tần suất batch cycle — hiện dùng tick cố định `foodya.batching.cycle-interval-ms` (mặc định 10s); cadence thực tế điều khiển bằng `batching.cooldown_seconds` |
+| `batching.max_batch_size`                | `4`    | ⚠️ Aspirational | Max đơn per batch — chưa được enforce trong service                                                                                                                         |
+| `batching.max_detour_minutes`            | `15`   | ⚠️ Aspirational | Max detour — chưa được enforce                                                                                                                                                |
 
 ---
 
@@ -1020,159 +1030,159 @@ Key không có trong catalog sẽ bị từ chối với lỗi "unknown paramete
 
 #### FR-BATCH-001: Batch Collection
 
-| Attribute | Value |
-|-----------|-------|
-| **ID** | FR-BATCH-001 |
-| **Title** | Eligible Order Collection |
-| **Priority** | MUST HAVE |
-| **Description** | Hệ thống phải tự động collect các đơn hàng eligible (status = ACCEPTED, chưa assign driver, chưa có batch_id) theo chu kỳ `batching.interval_seconds`. |
-| **Rationale** | Thu thập đủ đơn trong 1 window cho phép solver tối ưu hóa toàn diện. |
-| **Acceptance Criteria** | <ul><li>AC1: Chỉ collect đơn status `ACCEPTED` AND `driver_user_id IS NULL` AND `batch_id IS NULL`</li><li>AC2: Đơn phải chờ ít nhất `batching.cooldown_seconds` sau khi ACCEPTED</li><li>AC3: Đơn quá `batching.max_wait_for_batch_seconds` sẽ được ưu tiên assign single</li></ul> |
+| Attribute                     | Value                                                                                                                                                                  |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **ID**                  | FR-BATCH-001                                                                                                                                                           |
+| **Title**               | Eligible Order Collection                                                                                                                                              |
+| **Priority**            | MUST HAVE                                                                                                                                                              |
+| **Description**         | Hệ thống phải tự động collect các đơn hàng eligible (status = ACCEPTED, chưa assign driver, chưa có batch_id) theo chu kỳ `batching.interval_seconds`. |
+| **Rationale**           | Thu thập đủ đơn trong 1 window cho phép solver tối ưu hóa toàn diện.                                                                                        |
+| **Acceptance Criteria** |                                                                                                                                                                        |
 
 #### FR-BATCH-002: Distance Matrix Retrieval
 
-| Attribute | Value |
-|-----------|-------|
-| **ID** | FR-BATCH-002 |
-| **Title** | Goong v2 Distance Matrix Integration |
-| **Priority** | MUST HAVE |
-| **Description** | Hệ thống phải gọi Goong Distance Matrix v2 API để lấy ma trận thời gian/khoảng cách thực tế giữa tất cả các điểm (driver positions, restaurants, customer locations). |
-| **Rationale** | Haversine (đường chim bay) sai lệch 20-50% so với đường thực tế trong đô thị. Distance matrix cho kết quả chính xác. |
-| **Acceptance Criteria** | <ul><li>AC1: Gọi `GET /v2/distancematrix` với `vehicle=bike`</li><li>AC2: Handle chunking khi vượt quá 25 origins × 25 destinations</li><li>AC3: Cache kết quả theo H3 res8 pair, TTL = 15 phút</li><li>AC4: Retry 3 lần với exponential backoff nếu API lỗi</li><li>AC5: Fallback sang Haversine estimate nếu Goong hoàn toàn không phản hồi</li></ul> |
+| Attribute                     | Value                                                                                                                                                                                    |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **ID**                  | FR-BATCH-002                                                                                                                                                                             |
+| **Title**               | Goong v2 Distance Matrix Integration                                                                                                                                                     |
+| **Priority**            | MUST HAVE                                                                                                                                                                                |
+| **Description**         | Hệ thống phải gọi Goong Distance Matrix v2 API để lấy ma trận thời gian/khoảng cách thực tế giữa tất cả các điểm (driver positions, restaurants, customer locations). |
+| **Rationale**           | Haversine (đường chim bay) sai lệch 20-50% so với đường thực tế trong đô thị. Distance matrix cho kết quả chính xác.                                                    |
+| **Acceptance Criteria** |                                                                                                                                                                                          |
 
 #### FR-BATCH-003: VRPPD-TW Solver
 
-| Attribute | Value |
-|-----------|-------|
-| **ID** | FR-BATCH-003 |
-| **Title** | OR-Tools VRPPD-TW Solver |
-| **Priority** | MUST HAVE |
-| **Description** | Hệ thống phải sử dụng Google OR-Tools RoutingModel để giải bài toán VRPPD-TW, xác định: (a) đơn nào ghép batch với nhau, (b) tài xế nào nhận batch, (c) thứ tự pickup, (d) thứ tự delivery, (e) ETA cho mỗi stop. |
-| **Rationale** | OR-Tools cho kết quả ~95-98% optimal cho bài toán NP-hard trong thời gian bounded. |
-| **Acceptance Criteria** | <ul><li>AC1: Sử dụng `AddPickupAndDelivery` constraint cho mỗi cặp (pickup, delivery)</li><li>AC2: Time windows cho mỗi node: `[0, placed_at + max_delivery_time]`</li><li>AC3: Vehicle capacity = `DriverOnlineSession.maxConcurrentOrders`</li><li>AC4: Solver time limit ≤ `batching.solver_time_limit_ms` (default 3s)</li><li>AC5: Hỗ trợ "drop" nodes (penalty-based) nếu infeasible — đơn bị drop sẽ fallback single assign</li><li>AC6: First solution strategy: `PATH_CHEAPEST_ARC`</li><li>AC7: Metaheuristic: `GUIDED_LOCAL_SEARCH`</li></ul> |
+| Attribute                     | Value                                                                                                                                                                                                                                        |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **ID**                  | FR-BATCH-003                                                                                                                                                                                                                                 |
+| **Title**               | OR-Tools VRPPD-TW Solver                                                                                                                                                                                                                     |
+| **Priority**            | MUST HAVE                                                                                                                                                                                                                                    |
+| **Description**         | Hệ thống phải sử dụng Google OR-Tools RoutingModel để giải bài toán VRPPD-TW, xác định: (a) đơn nào ghép batch với nhau, (b) tài xế nào nhận batch, (c) thứ tự pickup, (d) thứ tự delivery, (e) ETA cho mỗi stop. |
+| **Rationale**           | OR-Tools cho kết quả ~95-98% optimal cho bài toán NP-hard trong thời gian bounded.                                                                                                                                                      |
+| **Acceptance Criteria** |                                                                                                                                                                                                                                              |
 
 #### FR-BATCH-004: Pre-computed Batch Finalization
 
-| Attribute | Value |
-|-----------|-------|
-| **ID** | FR-BATCH-004 |
-| **Title** | Batch Finalization Before Driver Notification |
-| **Priority** | MUST HAVE |
-| **Description** | Batch phải được hoàn toàn xác định (tất cả đơn, thứ tự, ETA) TRƯỚC KHI gửi notification cho tài xế. Không có trường hợp thêm/bớt đơn sau khi batch đã gửi cho tài xế. |
-| **Rationale** | Yêu cầu nghiệp vụ: tài xế nhận thông tin batch đầy đủ, tránh confuse và thay đổi lộ trình giữa chừng. |
-| **Acceptance Criteria** | <ul><li>AC1: Batch status = `PENDING` khi mới tạo (chưa gửi driver)</li><li>AC2: Tất cả orders trong batch chuyển `ACCEPTED → ASSIGNED` cùng lúc (trong 1 transaction)</li><li>AC3: Driver nhận notification với đầy đủ thông tin: danh sách đơn, thứ tự pickup, thứ tự delivery, ETA mỗi stop</li><li>AC4: Sau khi batch gửi driver, KHÔNG thêm order mới vào batch</li><li>AC5: Nếu driver reject batch, tất cả orders quay về ACCEPTED để batch scheduler xử lý lại</li></ul> |
+| Attribute                     | Value                                                                                                                                                                                                   |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **ID**                  | FR-BATCH-004                                                                                                                                                                                            |
+| **Title**               | Batch Finalization Before Driver Notification                                                                                                                                                           |
+| **Priority**            | MUST HAVE                                                                                                                                                                                               |
+| **Description**         | Batch phải được hoàn toàn xác định (tất cả đơn, thứ tự, ETA) TRƯỚC KHI gửi notification cho tài xế. Không có trường hợp thêm/bớt đơn sau khi batch đã gửi cho tài xế. |
+| **Rationale**           | Yêu cầu nghiệp vụ: tài xế nhận thông tin batch đầy đủ, tránh confuse và thay đổi lộ trình giữa chừng.                                                                               |
+| **Acceptance Criteria** |                                                                                                                                                                                                         |
 
 #### FR-BATCH-005: Pickup Sequence
 
-| Attribute | Value |
-|-----------|-------|
-| **ID** | FR-BATCH-005 |
-| **Title** | Optimized Pickup Sequence |
-| **Priority** | MUST HAVE |
-| **Description** | Thứ tự lấy hàng tại các nhà hàng phải được tối ưu bởi solver, tính đến khoảng cách thực tế và thời gian chờ. |
-| **Acceptance Criteria** | <ul><li>AC1: Pickup sequence xác định bởi OR-Tools solution</li><li>AC2: Nếu nhiều đơn cùng nhà hàng, gom thành 1 stop (1 lần dừng)</li><li>AC3: Mỗi pickup stop có `estimated_arrival_at` tính từ `batch.created_at`</li><li>AC4: Service time tại pickup = `batching.pickup_service_time_seconds` per stop</li></ul> |
+| Attribute                     | Value                                                                                                                                 |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| **ID**                  | FR-BATCH-005                                                                                                                          |
+| **Title**               | Optimized Pickup Sequence                                                                                                             |
+| **Priority**            | MUST HAVE                                                                                                                             |
+| **Description**         | Thứ tự lấy hàng tại các nhà hàng phải được tối ưu bởi solver, tính đến khoảng cách thực tế và thời gian chờ. |
+| **Acceptance Criteria** |                                                                                                                                       |
 
 #### FR-BATCH-006: Delivery Sequence
 
-| Attribute | Value |
-|-----------|-------|
-| **ID** | FR-BATCH-006 |
-| **Title** | Optimized Delivery Sequence |
-| **Priority** | MUST HAVE |
-| **Description** | Thứ tự giao cho khách phải được tối ưu bởi solver, đảm bảo tất cả pickup hoàn thành trước delivery cho cùng đơn. |
-| **Acceptance Criteria** | <ul><li>AC1: Delivery sequence xác định bởi OR-Tools solution</li><li>AC2: Với mỗi đơn, pickup PHẢI trước delivery (enforced by solver constraint)</li><li>AC3: Mỗi delivery stop có `estimated_delivery_at`</li><li>AC4: Service time tại delivery = `batching.delivery_service_time_seconds` per stop</li><li>AC5: Khách hàng nhận được ETA ngay khi batch được assign</li></ul> |
+| Attribute                     | Value                                                                                                                                  |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| **ID**                  | FR-BATCH-006                                                                                                                           |
+| **Title**               | Optimized Delivery Sequence                                                                                                            |
+| **Priority**            | MUST HAVE                                                                                                                              |
+| **Description**         | Thứ tự giao cho khách phải được tối ưu bởi solver, đảm bảo tất cả pickup hoàn thành trước delivery cho cùng đơn. |
+| **Acceptance Criteria** |                                                                                                                                        |
 
 #### FR-BATCH-007: ETA Calculation
 
-| Attribute | Value |
-|-----------|-------|
-| **ID** | FR-BATCH-007 |
-| **Title** | Estimated Time of Arrival |
-| **Priority** | MUST HAVE |
-| **Description** | Hệ thống phải tính toán và cung cấp ETA cho mỗi stop (pickup và delivery) dựa trên distance matrix và service times. |
-| **Acceptance Criteria** | <ul><li>AC1: ETA cho mỗi customer = `batch.created_at` + solver cumulative time</li><li>AC2: ETA được trả về trong customer order detail API</li><li>AC3: ETA cập nhật khi driver complete mỗi stop (re-estimate based on actual progress)</li><li>AC4: Customer batch info API trả về `estimated_delivery_at` và `estimated_minutes_remaining`</li></ul> |
+| Attribute                     | Value                                                                                                                            |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| **ID**                  | FR-BATCH-007                                                                                                                     |
+| **Title**               | Estimated Time of Arrival                                                                                                        |
+| **Priority**            | MUST HAVE                                                                                                                        |
+| **Description**         | Hệ thống phải tính toán và cung cấp ETA cho mỗi stop (pickup và delivery) dựa trên distance matrix và service times. |
+| **Acceptance Criteria** |                                                                                                                                  |
 
 #### FR-BATCH-008: Total Route Metrics
 
-| Attribute | Value |
-|-----------|-------|
-| **ID** | FR-BATCH-008 |
-| **Title** | Total Route Distance and Duration |
-| **Priority** | MUST HAVE |
-| **Description** | Hệ thống phải tính và lưu tổng quãng đường (meters) và tổng thời gian (seconds) cho mỗi batch route. |
-| **Acceptance Criteria** | <ul><li>AC1: `total_distance_meters` = tổng distance giữa tất cả consecutive stops trong route</li><li>AC2: `total_duration_seconds` = tổng travel time + service times</li><li>AC3: Metrics được lưu vào `order_batches` table</li><li>AC4: Admin API trả về metrics cho monitoring</li></ul> |
+| Attribute                     | Value                                                                                                               |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| **ID**                  | FR-BATCH-008                                                                                                        |
+| **Title**               | Total Route Distance and Duration                                                                                   |
+| **Priority**            | MUST HAVE                                                                                                           |
+| **Description**         | Hệ thống phải tính và lưu tổng quãng đường (meters) và tổng thời gian (seconds) cho mỗi batch route. |
+| **Acceptance Criteria** |                                                                                                                     |
 
 #### FR-BATCH-009: Driver Assignment
 
-| Attribute | Value |
-|-----------|-------|
-| **ID** | FR-BATCH-009 |
-| **Title** | Driver Assignment for Batch |
-| **Priority** | MUST HAVE |
-| **Description** | OR-Tools solver xác định tài xế nào nhận batch nào dựa trên vị trí hiện tại, capacity, và tối ưu tổng thể. |
-| **Acceptance Criteria** | <ul><li>AC1: Solver chọn driver tối ưu dựa trên vị trí (depot) gần cluster pickup nhất</li><li>AC2: Driver chỉ nhận batch nếu `canAcceptOrder() = true`</li><li>AC3: `DriverOnlineSession.startDelivery()` được gọi cho mỗi order trong batch</li><li>AC4: `activeOrderCount` increment đúng số orders trong batch</li></ul> |
+| Attribute                     | Value                                                                                                                         |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| **ID**                  | FR-BATCH-009                                                                                                                  |
+| **Title**               | Driver Assignment for Batch                                                                                                   |
+| **Priority**            | MUST HAVE                                                                                                                     |
+| **Description**         | OR-Tools solver xác định tài xế nào nhận batch nào dựa trên vị trí hiện tại, capacity, và tối ưu tổng thể. |
+| **Acceptance Criteria** |                                                                                                                               |
 
 #### FR-BATCH-010: Fallback Single Assignment
 
-| Attribute | Value |
-|-----------|-------|
-| **ID** | FR-BATCH-010 |
-| **Title** | Fallback to Single-Order Assignment |
-| **Priority** | MUST HAVE |
-| **Description** | Đơn hàng không được ghép batch (solver drop hoặc chỉ 1 eligible order) phải fallback về single-driver assignment flow. |
-| **Acceptance Criteria** | <ul><li>AC1: Đơn bị solver "drop" → sử dụng `DriverMatchingPort.findBestDriver()` như hiện tại</li><li>AC2: Đơn chờ > `max_wait_for_batch_seconds` → immediate single assign</li><li>AC3: Nếu chỉ 1 eligible order → skip solver, direct single assign</li><li>AC4: Single-assigned orders có `batch_id = NULL`</li></ul> |
+| Attribute                     | Value                                                                                                                              |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| **ID**                  | FR-BATCH-010                                                                                                                       |
+| **Title**               | Fallback to Single-Order Assignment                                                                                                |
+| **Priority**            | MUST HAVE                                                                                                                          |
+| **Description**         | Đơn hàng không được ghép batch (solver drop hoặc chỉ 1 eligible order) phải fallback về single-driver assignment flow. |
+| **Acceptance Criteria** |                                                                                                                                    |
 
 #### FR-BATCH-011: Batch Progress Tracking
 
-| Attribute | Value |
-|-----------|-------|
-| **ID** | FR-BATCH-011 |
-| **Title** | Batch Progress Tracking |
-| **Priority** | SHOULD HAVE |
-| **Description** | Driver có thể mark từng stop hoàn thành (pickup complete, delivery complete), cập nhật ETA cho các stop còn lại. |
-| **Acceptance Criteria** | <ul><li>AC1: API `POST /delivery/batches/{batchId}/orders/{orderId}/pickup` marks pickup complete</li><li>AC2: API `POST /delivery/batches/{batchId}/orders/{orderId}/delivery` marks delivery complete</li><li>AC3: Khi pickup complete, `batch_order_items.actual_pickup_at` được set</li><li>AC4: Khi delivery complete, order chuyển `DELIVERING → SUCCESS`</li><li>AC5: Khi tất cả orders trong batch SUCCESS/FAILED, batch.status → COMPLETED/PARTIAL</li></ul> |
+| Attribute                     | Value                                                                                                                      |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| **ID**                  | FR-BATCH-011                                                                                                               |
+| **Title**               | Batch Progress Tracking                                                                                                    |
+| **Priority**            | SHOULD HAVE                                                                                                                |
+| **Description**         | Driver có thể mark từng stop hoàn thành (pickup complete, delivery complete), cập nhật ETA cho các stop còn lại. |
+| **Acceptance Criteria** |                                                                                                                            |
 
 ### 11.2 Non-Functional Requirements
 
 #### NFR-BATCH-001: Performance
 
-| Attribute | Value |
-|-----------|-------|
-| **ID** | NFR-BATCH-001 |
-| **Title** | Batch Cycle Performance |
-| **Priority** | MUST HAVE |
-| **Description** | Toàn bộ batch cycle (collect + distance matrix + solve + persist) phải hoàn thành trong thời gian hợp lý. |
-| **Acceptance Criteria** | <ul><li>AC1: Solver time ≤ 3 seconds cho ≤ 20 orders, ≤ 10 drivers</li><li>AC2: Distance matrix fetch ≤ 5 seconds (with caching)</li><li>AC3: Tổng batch cycle ≤ 15 seconds</li><li>AC4: Không block main thread (chạy trên scheduled thread pool)</li></ul> |
+| Attribute                     | Value                                                                                                             |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| **ID**                  | NFR-BATCH-001                                                                                                     |
+| **Title**               | Batch Cycle Performance                                                                                           |
+| **Priority**            | MUST HAVE                                                                                                         |
+| **Description**         | Toàn bộ batch cycle (collect + distance matrix + solve + persist) phải hoàn thành trong thời gian hợp lý. |
+| **Acceptance Criteria** |                                                                                                                   |
 
 #### NFR-BATCH-002: Reliability
 
-| Attribute | Value |
-|-----------|-------|
-| **ID** | NFR-BATCH-002 |
-| **Title** | Fault Tolerance |
-| **Priority** | MUST HAVE |
-| **Description** | Batch cycle failures không được ảnh hưởng đến các đơn hàng. Đơn phải luôn có đường fallback. |
-| **Acceptance Criteria** | <ul><li>AC1: Nếu OR-Tools crash/timeout → fallback single assign cho tất cả eligible orders</li><li>AC2: Nếu Goong API lỗi → fallback Haversine distance estimate</li><li>AC3: Nếu batch cycle exception → log error, orders stay ACCEPTED, next cycle retry</li><li>AC4: Không có đơn bị "stuck" ở ACCEPTED forever — max wait triggers single assign</li></ul> |
+| Attribute                     | Value                                                                                                             |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| **ID**                  | NFR-BATCH-002                                                                                                     |
+| **Title**               | Fault Tolerance                                                                                                   |
+| **Priority**            | MUST HAVE                                                                                                         |
+| **Description**         | Batch cycle failures không được ảnh hưởng đến các đơn hàng. Đơn phải luôn có đường fallback. |
+| **Acceptance Criteria** |                                                                                                                   |
 
 #### NFR-BATCH-003: Observability
 
-| Attribute | Value |
-|-----------|-------|
-| **ID** | NFR-BATCH-003 |
-| **Title** | Monitoring and Logging |
-| **Priority** | SHOULD HAVE |
-| **Description** | Batch system phải có đủ logging và metrics để monitor performance và debug issues. |
-| **Acceptance Criteria** | <ul><li>AC1: Log mỗi batch cycle: eligible count, driver count, solver time, batches created, fallbacks</li><li>AC2: Lưu `solver_metadata` (TEXT chứa JSON) gồm solver_time_ms, objective_value, num_orders</li><li>AC3: Admin stats API trả về: avg batch size, avg solver time, batch/single ratio, avg delivery time</li></ul> |
+| Attribute                     | Value                                                                                      |
+| ----------------------------- | ------------------------------------------------------------------------------------------ |
+| **ID**                  | NFR-BATCH-003                                                                              |
+| **Title**               | Monitoring and Logging                                                                     |
+| **Priority**            | SHOULD HAVE                                                                                |
+| **Description**         | Batch system phải có đủ logging và metrics để monitor performance và debug issues. |
+| **Acceptance Criteria** |                                                                                            |
 
 #### NFR-BATCH-004: Configurability
 
-| Attribute | Value |
-|-----------|-------|
-| **ID** | NFR-BATCH-004 |
-| **Title** | Runtime Configuration |
-| **Priority** | MUST HAVE |
-| **Description** | Tất cả tham số batching phải configurable qua `system_parameters` (runtime, không cần restart). |
-| **Acceptance Criteria** | <ul><li>AC1: `batching.enabled` toggle on/off toàn bộ feature</li><li>AC2: Khi disabled, revert về per-order assignment (existing `tryAutoAssignDriver`)</li><li>AC3: Tất cả parameters trong Section 10 configurable via existing admin API</li></ul> |
+| Attribute                     | Value                                                                                                   |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------- |
+| **ID**                  | NFR-BATCH-004                                                                                           |
+| **Title**               | Runtime Configuration                                                                                   |
+| **Priority**            | MUST HAVE                                                                                               |
+| **Description**         | Tất cả tham số batching phải configurable qua `system_parameters` (runtime, không cần restart). |
+| **Acceptance Criteria** |                                                                                                         |
 
 ---
 
@@ -1248,29 +1258,29 @@ Key không có trong catalog sẽ bị từ chối với lỗi "unknown paramete
 
 ## 13. Risks & Mitigations
 
-| Risk | Impact | Likelihood | Mitigation |
-|------|--------|------------|------------|
-| OR-Tools native library compatibility (Linux/macOS/ARM) | HIGH | MEDIUM | Test on target deployment platform early. Use `ortools-java` which bundles natives. |
-| Goong Distance Matrix API rate limits | MEDIUM | LOW | Implement caching, batch API calls efficiently. Monitor usage. |
-| Solver timeout with large problem size (> 30 orders) | MEDIUM | LOW | Cap eligible orders per cycle, use time limit, partition by geographic region if needed. |
-| Batch cycle takes too long, delaying assignment | HIGH | LOW | Hard time limit on solver + fallback. Monitor cycle duration. |
-| Customer upset about delayed delivery in batch | MEDIUM | MEDIUM | Max detour constraint (15 min). Show transparent ETA. Allow opt-out via config. |
-| Merchant food gets cold waiting for batch | MEDIUM | MEDIUM | Pickup service time accounts for prep. Batch scheduler runs frequently (30s). |
+| Risk                                                    | Impact | Likelihood | Mitigation                                                                               |
+| ------------------------------------------------------- | ------ | ---------- | ---------------------------------------------------------------------------------------- |
+| OR-Tools native library compatibility (Linux/macOS/ARM) | HIGH   | MEDIUM     | Test on target deployment platform early. Use `ortools-java` which bundles natives.    |
+| Goong Distance Matrix API rate limits                   | MEDIUM | LOW        | Implement caching, batch API calls efficiently. Monitor usage.                           |
+| Solver timeout with large problem size (> 30 orders)    | MEDIUM | LOW        | Cap eligible orders per cycle, use time limit, partition by geographic region if needed. |
+| Batch cycle takes too long, delaying assignment         | HIGH   | LOW        | Hard time limit on solver + fallback. Monitor cycle duration.                            |
+| Customer upset about delayed delivery in batch          | MEDIUM | MEDIUM     | Max detour constraint (15 min). Show transparent ETA. Allow opt-out via config.          |
+| Merchant food gets cold waiting for batch               | MEDIUM | MEDIUM     | Pickup service time accounts for prep. Batch scheduler runs frequently (30s).            |
 
 ---
 
 ## 14. Glossary
 
-| Term | Definition |
-|------|------------|
-| **Batch** | Nhóm 2-4 đơn hàng được giao bởi cùng 1 tài xế trong 1 chuyến |
-| **Batch Cycle** | Một lần chạy scheduler: collect → solve → assign |
-| **VRPPD-TW** | Vehicle Routing Problem with Pickup and Delivery and Time Windows |
+| Term                      | Definition                                                                   |
+| ------------------------- | ---------------------------------------------------------------------------- |
+| **Batch**           | Nhóm 2-4 đơn hàng được giao bởi cùng 1 tài xế trong 1 chuyến     |
+| **Batch Cycle**     | Một lần chạy scheduler: collect → solve → assign                        |
+| **VRPPD-TW**        | Vehicle Routing Problem with Pickup and Delivery and Time Windows            |
 | **Distance Matrix** | Ma trận N×N chứa khoảng cách/thời gian giữa tất cả các cặp điểm |
-| **Pickup Node** | Vị trí nhà hàng (nơi tài xế lấy đồ ăn) |
-| **Delivery Node** | Vị trí khách hàng (nơi tài xế giao đồ ăn) |
-| **Depot** | Vị trí hiện tại của tài xế (điểm xuất phát) |
-| **Time Window** | Khoảng thời gian cho phép visit 1 node |
-| **Service Time** | Thời gian dừng tại 1 node (lấy đồ / giao đồ) |
-| **Solver** | Google OR-Tools RoutingModel engine |
-| **Fallback** | Cơ chế dự phòng: gán single driver khi batch không khả thi |
+| **Pickup Node**     | Vị trí nhà hàng (nơi tài xế lấy đồ ăn)                            |
+| **Delivery Node**   | Vị trí khách hàng (nơi tài xế giao đồ ăn)                          |
+| **Depot**           | Vị trí hiện tại của tài xế (điểm xuất phát)                       |
+| **Time Window**     | Khoảng thời gian cho phép visit 1 node                                    |
+| **Service Time**    | Thời gian dừng tại 1 node (lấy đồ / giao đồ)                         |
+| **Solver**          | Google OR-Tools RoutingModel engine                                          |
+| **Fallback**        | Cơ chế dự phòng: gán single driver khi batch không khả thi            |
