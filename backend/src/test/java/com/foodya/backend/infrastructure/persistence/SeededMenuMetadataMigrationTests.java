@@ -55,7 +55,7 @@ class SeededMenuMetadataMigrationTests {
 
     @Test
     void everySeededMenuItemCarriesMetadataAndANonEmptyAllergenList() {
-        List<Map<String, Object>> rows = rows();
+        List<Map<String, Object>> rows = seededRows();
 
         assertThat(rows).isNotEmpty();
         for (Map<String, Object> row : rows) {
@@ -144,16 +144,8 @@ class SeededMenuMetadataMigrationTests {
 
     @Test
     void authoredSearchTextIsAccentNormalisedAndLowercased() {
-        for (Map<String, Object> row : rows()) {
-            String id = row.get("id").toString();
+        for (Map<String, Object> row : seededRows()) {
             String name = text(row.get("name"));
-            boolean authored = AUTHORED_IDS.contains(id)
-                    || name.startsWith("Seed Signature Meal ")
-                    || name.startsWith("Seed Side Dish ")
-                    || name.startsWith("Seed Drink ");
-            if (!authored) {
-                continue;
-            }
             String searchText = text(row.get("search_text"));
             assertThat(searchText).as("search_text for %s", name).isNotBlank();
             assertThat(searchText).as("search_text for %s must be lowercased", name)
@@ -177,7 +169,7 @@ class SeededMenuMetadataMigrationTests {
 
     @Test
     void metadataAndSearchTextCarryNoVolatileFields() {
-        for (Map<String, Object> row : rows()) {
+        for (Map<String, Object> row : seededRows()) {
             String metadataJson = text(row.get("metadata"));
             assertThat(metadataJson)
                     .as("metadata for %s must not embed volatile values", row.get("name"))
@@ -186,8 +178,31 @@ class SeededMenuMetadataMigrationTests {
         }
     }
 
-    private List<Map<String, Object>> rows() {
-        return jdbcTemplate.queryForList("SELECT id, name, metadata, search_text FROM menu_items");
+    /**
+     * Seeded rows only: other integration tests create menu items through the API, and those
+     * rows legitimately carry no authored metadata. Selection is by seeded id or by the V21
+     * placeholder naming pattern, so this test does not depend on execution order.
+     */
+    private List<Map<String, Object>> seededRows() {
+        return jdbcTemplate.queryForList(
+                "SELECT id, name, metadata, search_text FROM menu_items "
+                        + "WHERE id IN (" + placeholders(AUTHORED_IDS.size()) + ") "
+                        + "OR name LIKE 'Seed Signature Meal %' "
+                        + "OR name LIKE 'Seed Side Dish %' "
+                        + "OR name LIKE 'Seed Drink %'",
+                AUTHORED_IDS.toArray());
+    }
+
+    private static String placeholders(int count) {
+        return String.join(",", java.util.Collections.nCopies(count, "?"));
+    }
+
+    @Test
+    void noSeededRowWasLeftWithAnEmptyMetadataBlob() {
+        Integer emptyBlobs = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM menu_items WHERE metadata = '{}' OR metadata = ''",
+                Integer.class);
+        assertThat(emptyBlobs).isZero();
     }
 
     private Map<String, Object> rowById(String id) {
