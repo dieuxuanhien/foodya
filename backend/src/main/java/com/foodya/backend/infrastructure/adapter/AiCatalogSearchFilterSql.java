@@ -24,6 +24,12 @@ final class AiCatalogSearchFilterSql {
         StringBuilder sql = new StringBuilder();
         List<Object> params = new ArrayList<>();
 
+        // A single malformed or empty metadata string must not abort the whole statement: one
+        // row with metadata = '' makes CAST(... AS jsonb) throw and takes every candidate in
+        // the turn down with it, including the safe ones.
+        String metadataJson = "(CASE WHEN mi.metadata IS NULL OR btrim(mi.metadata) = ''"
+                + " THEN CAST('{}' AS jsonb) ELSE CAST(mi.metadata AS jsonb) END)";
+
         if (query.activeOnly()) {
             sql.append(" AND mi.is_active = TRUE")
                     .append(" AND mi.is_available = TRUE")
@@ -52,7 +58,7 @@ final class AiCatalogSearchFilterSql {
         }
 
         if (!query.cuisineTypes().isEmpty()) {
-            sql.append(" AND (lower(CAST(mi.metadata AS jsonb) ->> 'cuisine_type') IN (");
+            sql.append(" AND (lower(").append(metadataJson).append(" ->> 'cuisine_type') IN (");
             appendPlaceholders(sql, query.cuisineTypes().size());
             sql.append(") OR lower(r.cuisine_type) IN (");
             appendPlaceholders(sql, query.cuisineTypes().size());
@@ -64,11 +70,11 @@ final class AiCatalogSearchFilterSql {
         if (!query.excludedAllergens().isEmpty()) {
             // Allergens are a positive list. An absent, empty or "unknown" list is unsafe and
             // is excluded, matching MenuItemMetadata.containsAnyAllergen on the domain side.
-            sql.append(" AND jsonb_typeof(CAST(mi.metadata AS jsonb) -> 'allergens') = 'array'")
-                    .append(" AND jsonb_array_length(CAST(mi.metadata AS jsonb) -> 'allergens') > 0")
+            sql.append(" AND jsonb_typeof(").append(metadataJson).append(" -> 'allergens') = 'array'")
+                    .append(" AND jsonb_array_length(").append(metadataJson).append(" -> 'allergens') > 0")
                     .append(" AND NOT EXISTS (")
                     .append("SELECT 1 FROM jsonb_array_elements_text(")
-                    .append("CAST(mi.metadata AS jsonb) -> 'allergens') AS allergen(value) ")
+                    .append(metadataJson).append(" -> 'allergens') AS allergen(value) ")
                     .append("WHERE lower(allergen.value) = 'unknown' OR lower(allergen.value) IN (");
             appendPlaceholders(sql, query.excludedAllergens().size());
             sql.append("))");

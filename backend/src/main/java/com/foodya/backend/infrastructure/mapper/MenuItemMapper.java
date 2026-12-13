@@ -54,7 +54,51 @@ public class MenuItemMapper {
         model.setCreatedAt(domain.getCreatedAt());
         model.setUpdatedAt(domain.getUpdatedAt());
         model.setMetadata(toJson(domain.getMetadata()));
+        // The lexical path compares against search_text; leaving it NULL on write makes new
+        // items permanently invisible to trigram retrieval. Accent-normalized here to match the
+        // convention the seeded migrations (V45) and the trigram GIN index (V39/V44) use.
+        model.setSearchText(lexicalSearchText(domain));
         return model;
+    }
+
+    private static String lexicalSearchText(MenuItem domain) {
+        StringBuilder text = new StringBuilder();
+        appendSearch(text, domain.getName());
+        appendSearch(text, domain.getDescription());
+        MenuItemMetadata metadata = domain.getMetadata();
+        if (metadata != null) {
+            appendSearch(text, metadata.getNameVi());
+            appendSearch(text, metadata.getNameEn());
+            appendSearch(text, metadata.getDescriptionVi());
+            appendSearch(text, metadata.getDescriptionEn());
+            appendSearch(text, metadata.getCuisineType());
+            appendAllSearch(text, metadata.getIngredients());
+            appendAllSearch(text, metadata.getDietaryTags());
+            appendAllSearch(text, metadata.getMealTypes());
+        }
+        return stripAccents(text.toString());
+    }
+
+    private static void appendSearch(StringBuilder text, String value) {
+        if (value != null && !value.isBlank()) {
+            text.append(' ').append(value);
+        }
+    }
+
+    private static void appendAllSearch(StringBuilder text, java.util.List<String> values) {
+        if (values == null) {
+            return;
+        }
+        values.forEach(value -> appendSearch(text, value));
+    }
+
+    private static String stripAccents(String value) {
+        String lowered = value.toLowerCase(java.util.Locale.ROOT).replace('đ', 'd');
+        String normalized = java.text.Normalizer.normalize(lowered, java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{M}+", "");
+        return normalized.replaceAll("[^\\p{L}\\p{Nd}]+", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
     }
 
     private MenuItemMetadata toMetadata(String json) {

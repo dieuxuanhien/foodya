@@ -173,7 +173,9 @@ public class AiCatalogVectorAdapter implements AiCatalogVectorPort {
                 }
             }
         } catch (DataAccessException ex) {
-            // Keep the AI chat flow resilient; retrieval degrades to the deterministic path.
+            // Keep the AI chat flow resilient, but never silently: a swallowed failure here
+            // means the catalog has no embeddings and every query degrades to the fallback.
+            LOG.warn("Catalog chunk upsert failed; embeddings not written: {}", ex.getMessage());
         }
     }
 

@@ -65,6 +65,17 @@ public class MenuItemPersistenceModel {
     @Column(columnDefinition = "text")
     private String metadata;
 
+    @Column(name = "search_text", columnDefinition = "text")
+    private String searchText;
+
+    public String getSearchText() {
+        return searchText;
+    }
+
+    public void setSearchText(String searchText) {
+        this.searchText = searchText;
+    }
+
     public String getMetadata() {
         return metadata;
     }

@@ -266,7 +266,10 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                     vectorSimilarityByMenuItem,
                     lexicalRankedIds,
                     distanceByRestaurant,
-                    locationProvided,
+                    // Dropping the radius rung must also stop the distance gate in the
+                    // candidate filter, otherwise the rung only widens the H3 clause while the
+                    // in-memory filter still rejects every distant restaurant.
+                    locationProvided && applyRadius,
                     currentIntent,
                     request.excludedAllergens()
             );
@@ -412,11 +415,10 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
             }
         }
 
-        if (dedup.isEmpty()) {
-            for (MenuItem item : menuItemPort.findByActiveTrueAndAvailableTrueAndDeletedAtIsNull()) {
-                dedup.putIfAbsent(item.getId(), item);
-            }
-        }
+        // No "whole catalog" fallback here: recommending arbitrary dishes for a turn that matched
+        // nothing is exactly the hallucination this pipeline exists to prevent. An empty set is
+        // the honest answer, and the relaxation ladder decides whether a preference can be
+        // dropped before the caller is told there is no match.
 
         // When an allergen constraint is active the candidate universe is the whole safe
         // catalog, not just items whose name matched the turn. Otherwise a name match that is
@@ -466,9 +468,10 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
             }
         }
 
-        return scoped.stream()
-                .filter(item -> !locationProvided || distanceByRestaurant.containsKey(item.getRestaurantId()))
-                .toList();
+        // Returning `scoped` here would hand back items that violate the very constraints the
+        // ladder has not relaxed yet (a budget ceiling, for instance) while reporting that
+        // nothing was relaxed. Empty is correct: the ladder will drop the next preference.
+        return List.of();
     }
 
     private int score(MenuItem item,
@@ -773,7 +776,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
     }
 
     private int rrfConstant() {
-        return systemParameterPort.findById("ai.rag.hybrid.rrf_k")
+        return systemParameterPort.findById(FUSION_CONSTANT_KEY)
                 .map(SystemParameter::getValue)
                 .map(value -> {
                     try {
@@ -805,7 +808,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                     intent.minRestaurantRating(),
                     Set.of(),
                     excludedAllergens);
-            return aiCatalogLexicalPort.search(VietnameseSynonyms.expand(normalizeForSearch(prompt)), query).stream()
+            return aiCatalogLexicalPort.search(VietnameseSynonyms.expand(normalizeForLexical(prompt)), query).stream()
                     .filter(hit -> activeMenuItemsById.containsKey(hit.menuItemId()))
                     .map(AiCatalogLexicalHit::menuItemId)
                     .toList();
@@ -1058,6 +1061,25 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         String normalized = Normalizer.normalize(lowered, Normalizer.Form.NFD)
                 .replaceAll("\\p{M}+", "");
         return normalized.replaceAll("[^\\p{L}\\p{Nd}]+", "");
+    }
+
+    /**
+     * Space-preserving counterpart of {@link #normalizeForSearch}. The lexical path compares
+     * word sequences with trigram similarity, so deleting separators turns a sentence into one
+     * opaque token: multi-word synonyms stop matching and shared-trigram scores collapse below
+     * the word-similarity threshold. {@code đ} is folded explicitly because NFD does not
+     * decompose it and the indexed column stores {@code d}.
+     */
+    private static String normalizeForLexical(String text) {
+        if (text == null) {
+            return "";
+        }
+        String lowered = normalizeTeencode(text.toLowerCase(Locale.ROOT)).replace('đ', 'd');
+        String normalized = Normalizer.normalize(lowered, Normalizer.Form.NFD)
+                .replaceAll("\\p{M}+", "");
+        return normalized.replaceAll("[^\\p{L}\\p{Nd}]+", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
     }
 
     /**

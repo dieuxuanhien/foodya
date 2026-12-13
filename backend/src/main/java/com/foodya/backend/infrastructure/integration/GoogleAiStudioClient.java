@@ -28,6 +28,13 @@ public class GoogleAiStudioClient {
     private static final String GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com";
         private static final String GENERATION_MODEL = "gemini-2.5-flash";
         private static final String EMBEDDING_MODEL = "gemini-embedding-001";
+        /**
+         * gemini-embedding-001 returns 3072 dimensions by default, but the catalog column is
+         * {@code vector(768)} (V15). Truncating Matryoshka embeddings to 768 is the documented,
+         * supported way to shrink them; without this the insert is rejected and every rebuild
+         * writes nothing.
+         */
+        private static final int EMBEDDING_DIMENSIONS = 768;
     // Generation must answer inside NFR11's four-second budget; the provider call itself is
     // capped at three seconds so the deterministic fallback fits comfortably inside it.
     private static final long GENERATION_TIMEOUT_SECONDS = 3;
@@ -189,7 +196,8 @@ public class GoogleAiStudioClient {
                 return Map.of(
                                 "model", "models/" + EMBEDDING_MODEL,
                                 "content", Map.of("parts", new Object[]{Map.of("text", text)}),
-                                "taskType", toProviderTaskType(taskType)
+                                "taskType", toProviderTaskType(taskType),
+                                "outputDimensionality", EMBEDDING_DIMENSIONS
                 );
         }
 
@@ -250,7 +258,8 @@ public class GoogleAiStudioClient {
                                 .map(text -> Map.of(
                                                 "model", "models/" + EMBEDDING_MODEL,
                                                 "content", Map.of("parts", new Object[]{Map.of("text", text)}),
-                                                "taskType", providerTaskType))
+                                                "taskType", providerTaskType,
+                                                "outputDimensionality", EMBEDDING_DIMENSIONS))
                                 .toArray();
 
                 Map<String, Object> payload = Map.of("requests", Objects.requireNonNull(requests));
