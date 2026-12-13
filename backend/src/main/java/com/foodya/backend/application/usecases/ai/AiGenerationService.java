@@ -87,6 +87,14 @@ public class AiGenerationService implements AiGenerationPort {
 
         List<AiRecommendationChoice> chosen = validate(draft, candidates);
         if (chosen.isEmpty()) {
+            if (draft != null) {
+                // The model answered but named no usable catalog item. That is a refusal: the
+                // customer asked for something the catalog does not hold, so substituting a
+                // score-ordered list would recommend unrelated food.
+                return new AiGenerationResult(NO_MATCH_MESSAGE, List.of(), true,
+                        promptTokens, completionTokens, latencyMillis);
+            }
+            // Provider failure, timeout or rate limit: the documented fallback still applies.
             return deterministic(candidates, FALLBACK_MESSAGE, true,
                     promptTokens, completionTokens, latencyMillis);
         }

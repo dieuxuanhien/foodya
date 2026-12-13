@@ -29,7 +29,7 @@ public class GoogleAiStudioClient {
 
     private static final Logger LOG = LoggerFactory.getLogger(GoogleAiStudioClient.class);
     private static final String GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com";
-        private static final String GENERATION_MODEL = "gemini-2.5-flash";
+        private static final String DEFAULT_GENERATION_MODEL = "gemini-2.5-flash";
         private static final String EMBEDDING_MODEL = "gemini-embedding-001";
         /**
          * gemini-embedding-001 returns 3072 dimensions by default, but the catalog column is
@@ -57,19 +57,37 @@ public class GoogleAiStudioClient {
     private final ApiSecretsProvider apiSecretsProvider;
         private final ObjectMapper objectMapper;
     private final AiProviderCircuitBreaker circuitBreaker;
+    /**
+     * Provider models are retired on the provider's schedule, not ours. Keeping the name in
+     * configuration means a retired model is a deployment change, not a code change — a fixed
+     * constant silently degraded every answer to the fallback list when it stopped being served.
+     */
+    private final String generationModel;
 
         @org.springframework.beans.factory.annotation.Autowired
         public GoogleAiStudioClient(ApiSecretsProvider apiSecretsProvider,
-                                                                 ObjectMapper objectMapper) {
-        this(apiSecretsProvider, objectMapper, new AiProviderCircuitBreaker(3, 30_000L));
+                                                                 ObjectMapper objectMapper,
+                                     @org.springframework.beans.factory.annotation.Value(
+                                             "${foodya.ai.generation-model:gemini-2.5-flash}") String generationModel) {
+        this(apiSecretsProvider, objectMapper, new AiProviderCircuitBreaker(3, 30_000L), generationModel);
         }
 
         GoogleAiStudioClient(ApiSecretsProvider apiSecretsProvider,
                              ObjectMapper objectMapper,
                              AiProviderCircuitBreaker circuitBreaker) {
+        this(apiSecretsProvider, objectMapper, circuitBreaker, DEFAULT_GENERATION_MODEL);
+        }
+
+        GoogleAiStudioClient(ApiSecretsProvider apiSecretsProvider,
+                             ObjectMapper objectMapper,
+                             AiProviderCircuitBreaker circuitBreaker,
+                             String generationModel) {
         this.apiSecretsProvider = apiSecretsProvider;
                 this.objectMapper = objectMapper;
         this.circuitBreaker = circuitBreaker;
+        this.generationModel = generationModel == null || generationModel.isBlank()
+                ? DEFAULT_GENERATION_MODEL
+                : generationModel;
         this.restClient = RestClient.builder().baseUrl(GEMINI_ENDPOINT).build();
         HttpClient httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(GENERATION_CONNECT_TIMEOUT_MILLIS))
@@ -95,7 +113,7 @@ public class GoogleAiStudioClient {
         try {
             String raw = generationRestClient.post()
                     .uri(uriBuilder -> uriBuilder
-                            .path("/v1beta/models/" + GENERATION_MODEL + ":generateContent")
+                            .path("/v1beta/models/" + generationModel + ":generateContent")
                             .queryParam("key", apiKey)
                             .build())
                     .body(payload)

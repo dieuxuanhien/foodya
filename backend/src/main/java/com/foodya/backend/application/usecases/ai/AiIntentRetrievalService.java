@@ -81,6 +81,40 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
     private static final Set<String> VEGETARIAN_HINTS = Set.of("chay", "vegetarian", "vegan", "plantbased", "dauhu", "tofu");
     private static final Set<String> NON_VEGETARIAN_HINTS = Set.of("man", "thit", "haisan", "meat", "seafood", "beef", "chicken", "pork");
     private static final Set<String> PROTEIN_HINTS = Set.of("bo", "beef", "ga", "chicken", "heo", "pork", "hai", "seafood", "tom", "shrimp", "ca", "fish", "tofu");
+    /**
+     * Negated dietary requests. Vietnamese negation is "không" + noun; the phrase is matched on
+     * word boundaries so "không các món" never reads as "no fish" (ca). Without this the noun
+     * would be parsed as a *required* protein, which is how "đồ ăn không hải sản" used to return
+     * nothing at all.
+     */
+    private static final Map<String, String> NEGATED_PROTEIN_HINTS = Map.ofEntries(
+            Map.entry("khong hai san", "seafood"),
+            Map.entry("khong do bien", "seafood"),
+            Map.entry("khong tom", "shrimp"),
+            Map.entry("khong cua", "crab"),
+            Map.entry("khong muc", "squid"),
+            Map.entry("khong ca", "fish"),
+            Map.entry("khong thit", "meat"),
+            Map.entry("khong bo", "beef"),
+            Map.entry("khong heo", "pork"),
+            Map.entry("khong lon", "pork"),
+            Map.entry("khong ga", "chicken"),
+            Map.entry("no seafood", "seafood"),
+            Map.entry("without seafood", "seafood"),
+            Map.entry("no meat", "meat")
+    );
+    /** Category to the Vietnamese/English tokens that identify it in an item's text. */
+    private static final Map<String, Set<String>> PROTEIN_TOKENS_BY_CATEGORY = Map.ofEntries(
+            Map.entry("seafood", Set.of("hai", "seafood", "tom", "shrimp", "ca", "fish", "cua", "crab", "muc", "squid")),
+            Map.entry("fish", Set.of("ca", "fish")),
+            Map.entry("shrimp", Set.of("tom", "shrimp")),
+            Map.entry("crab", Set.of("cua", "crab")),
+            Map.entry("squid", Set.of("muc", "squid")),
+            Map.entry("meat", Set.of("thit", "meat", "bo", "beef", "heo", "pork", "ga", "chicken")),
+            Map.entry("beef", Set.of("bo", "beef")),
+            Map.entry("pork", Set.of("heo", "pork", "lon")),
+            Map.entry("chicken", Set.of("ga", "chicken"))
+    );
     private static final Set<String> SNACK_HINTS = Set.of("anvat", "snack", "starter", "light");
     private static final Set<String> MAIN_MEAL_HINTS = Set.of("anchinh", "main", "meal", "com", "bun", "pho", "noodle", "rice");
     private static final Set<String> FAST_FOOD_HINTS = Set.of("fastfood", "fast", "burger", "pizza", "fries", "fried", "garan");
@@ -150,6 +184,13 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
             }
         }
 
+        // "không hải sản" must not be read as "wants seafood". Detect the negated phrase, drop
+        // its tokens from the positive set, and carry the exclusion into the hard filter.
+        Set<String> excludedProteins = extractExcludedProteins(rawIntentText);
+        if (!excludedProteins.isEmpty()) {
+            proteins.removeIf(proteinTokensFor(excludedProteins)::contains);
+        }
+
         MealTypePreference mealType = MealTypePreference.ANY;
         if (containsAny(normalizedPrompt, SNACK_HINTS)) {
             mealType = MealTypePreference.SNACK;
@@ -182,6 +223,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                 notSpicy,
                 vegetarian,
                 proteins,
+                excludedProteins,
                 warmPreference,
                 mealType,
                 minPrice,
@@ -215,6 +257,9 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         // preferences, and dropping them would either poison a customer or recommend a closed
         // kitchen. Every step actually dropped is recorded for the response trace.
         List<String> relaxedSteps = new ArrayList<>();
+        // What the customer actually asked for, kept separate from what the ladder later
+        // dropped: the no-match reply must never blame a budget that was never stated.
+        List<String> statedConstraints = statedConstraints(intent);
         RecommendationIntent effectiveIntent = intent;
         boolean applyRadius = true;
         boolean applyRating = true;
@@ -338,8 +383,28 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                 weather.summary(),
                 weather.weatherH3IndexRes8(),
                 maxShippingDistanceKm,
-                new AiRelaxationTrace(relaxedSteps, ranked.isEmpty())
+                new AiRelaxationTrace(relaxedSteps, ranked.isEmpty(), statedConstraints)
         );
+    }
+
+    private static List<String> statedConstraints(RecommendationIntent intent) {
+        List<String> stated = new ArrayList<>();
+        if (intent.minPrice() != null || intent.maxPrice() != null) {
+            stated.add("budget");
+        }
+        if (intent.minRestaurantRating() != null) {
+            stated.add("rating");
+        }
+        if (intent.nearbyRestaurantQuery()) {
+            stated.add("radius");
+        }
+        if (intent.requireNotSpicy()
+                || intent.requireVegetarian()
+                || !intent.requiredProteins().isEmpty()
+                || !intent.excludedProteins().isEmpty()) {
+            stated.add("dietary");
+        }
+        return stated;
     }
 
     private static RecommendationIntent withoutRating(RecommendationIntent intent) {
@@ -349,6 +414,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                 intent.requireNotSpicy(),
                 intent.requireVegetarian(),
                 intent.requiredProteins(),
+                intent.excludedProteins(),
                 intent.requireWarm(),
                 intent.mealTypePreference(),
                 intent.minPrice(),
@@ -364,6 +430,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                 intent.requireNotSpicy(),
                 intent.requireVegetarian(),
                 intent.requiredProteins(),
+                intent.excludedProteins(),
                 intent.requireWarm(),
                 intent.mealTypePreference(),
                 null,
@@ -403,15 +470,29 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                     }
                 });
 
+        // Name matching must be diacritic-insensitive: "pho" has to find "Phở". SQL LIKE is not,
+        // which is why a phở query never surfaced a phở dish. The active catalog is already in
+        // memory, so match there rather than issuing one accent-blind query per token.
         for (String token : tokens) {
-            for (MenuItem item : menuItemPort.findByActiveTrueAndDeletedAtIsNullAndNameContainingIgnoreCase(token)) {
-                dedup.putIfAbsent(item.getId(), item);
+            String normalizedToken = normalizeForSearch(token);
+            if (normalizedToken.isEmpty()) {
+                continue;
+            }
+            for (MenuItem item : activeMenuItemsById.values()) {
+                if (normalizeForSearch(item.getName()).contains(normalizedToken)) {
+                    dedup.putIfAbsent(item.getId(), item);
+                }
             }
         }
 
         if (dedup.isEmpty()) {
-            for (MenuItem item : menuItemPort.findByActiveTrueAndDeletedAtIsNullAndNameContainingIgnoreCase(prompt)) {
-                dedup.putIfAbsent(item.getId(), item);
+            String normalizedPrompt = normalizeForSearch(prompt);
+            if (!normalizedPrompt.isEmpty()) {
+                for (MenuItem item : activeMenuItemsById.values()) {
+                    if (normalizeForSearch(item.getName()).contains(normalizedPrompt)) {
+                        dedup.putIfAbsent(item.getId(), item);
+                    }
+                }
             }
         }
 
@@ -429,12 +510,15 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
             }
         }
 
+        Set<String> excludedProteinTokens = proteinTokensFor(intent.excludedProteins());
         List<MenuItem> scoped = dedup.values().stream()
                 .filter(MenuItem::isAvailable)
                 .filter(item -> activeRestaurantIds.contains(item.getRestaurantId()))
                 // Hard safety filter: unknown/empty allergen data is never safe. Applied to
                 // every candidate path so no fallback can reintroduce an unsafe item.
                 .filter(item -> !item.hasUnknownOrConflictingAllergens(excludedAllergens))
+                // Negated dietary request ("no seafood") is a hard exclusion, not a preference.
+                .filter(item -> excludedProteinTokens.isEmpty() || !hasAnyToken(item, excludedProteinTokens))
                 .toList();
 
         List<MenuItem> strictMatched = scoped.stream()
@@ -455,6 +539,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
             List<MenuItem> broadened = menuItemPort.findByActiveTrueAndAvailableTrueAndDeletedAtIsNull().stream()
                     .filter(item -> activeRestaurantIds.contains(item.getRestaurantId()))
                     .filter(item -> !item.hasUnknownOrConflictingAllergens(excludedAllergens))
+                    .filter(item -> excludedProteinTokens.isEmpty() || !hasAnyToken(item, excludedProteinTokens))
                     .filter(item -> !locationProvided || distanceByRestaurant.containsKey(item.getRestaurantId()))
                     .filter(item -> !intent.requireNotSpicy() || !isLikelySpicy(item))
                     .filter(item -> !intent.requireVegetarian() || isLikelyVegetarian(item))
@@ -486,7 +571,10 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         String searchBlob = normalizeForSearch(item.getName() + " " + safe(item.getDescription()));
         int score = 0;
         for (String token : tokens) {
-            if (searchBlob.contains(token)) {
+            // The blob is accent-stripped, so the token must be too: comparing raw "phở" against
+            // "photai" never matched and let unrelated dishes outrank an exact name hit.
+            String normalizedToken = normalizeForSearch(token);
+            if (!normalizedToken.isEmpty() && searchBlob.contains(normalizedToken)) {
                 score += 4;
             }
         }
@@ -1028,6 +1116,29 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
     private static boolean isLikelyCold(MenuItem item) {
         String blob = normalizeForSearch(item.getName() + " " + safe(item.getDescription()));
         return containsAny(blob, COLD_HINTS);
+    }
+
+    private static Set<String> extractExcludedProteins(String normalizedText) {
+        Set<String> excluded = new HashSet<>();
+        if (normalizedText == null || normalizedText.isBlank()) {
+            return excluded;
+        }
+        for (Map.Entry<String, String> entry : NEGATED_PROTEIN_HINTS.entrySet()) {
+            Pattern pattern = Pattern.compile("\\b" + Pattern.quote(entry.getKey()) + "\\b");
+            if (pattern.matcher(normalizedText).find()) {
+                excluded.add(entry.getValue());
+            }
+        }
+        return excluded;
+    }
+
+    private static Set<String> proteinTokensFor(Set<String> categories) {
+        Set<String> tokens = new HashSet<>();
+        for (String category : categories) {
+            tokens.add(category);
+            tokens.addAll(PROTEIN_TOKENS_BY_CATEGORY.getOrDefault(category, Set.of()));
+        }
+        return tokens;
     }
 
     private static boolean hasAnyToken(MenuItem item, Set<String> requiredTokens) {

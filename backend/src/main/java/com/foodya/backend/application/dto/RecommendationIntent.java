@@ -15,6 +15,7 @@ public record RecommendationIntent(
         boolean requireNotSpicy,
         boolean requireVegetarian,
         Set<String> requiredProteins,
+        Set<String> excludedProteins,
         Boolean requireWarm,
         MealTypePreference mealTypePreference,
         BigDecimal minPrice,
@@ -26,6 +27,7 @@ public record RecommendationIntent(
         return requireNotSpicy
                 || requireVegetarian
                 || !requiredProteins.isEmpty()
+                || !excludedProteins.isEmpty()
                 || requireWarm != null
                 || minPrice != null
                 || maxPrice != null

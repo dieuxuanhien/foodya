@@ -71,7 +71,7 @@ class AiRelaxationLadderTest {
     @Test
     void exhaustedLadderReportsEveryDroppedConstraintInFixedOrder() {
         RecommendationIntent intent = new RecommendationIntent(
-                false, false, false, false, Set.of(), null, null,
+                false, false, false, false, Set.of(), Set.of(), null, null,
                 null, new BigDecimal("30000"), new BigDecimal("4.5"), null);
 
         AiRetrievalResult result = service.retrieve(new AiRetrievalQuery(
@@ -89,7 +89,7 @@ class AiRelaxationLadderTest {
         // trace records the steps it actually took. This pins that an empty catalog with no
         // constraints still ends exhausted rather than claiming a match.
         RecommendationIntent intent = new RecommendationIntent(
-                false, false, false, false, Set.of(), null, null,
+                false, false, false, false, Set.of(), Set.of(), null, null,
                 null, null, null, null);
 
         AiRetrievalResult result = service.retrieve(new AiRetrievalQuery(
@@ -102,7 +102,7 @@ class AiRelaxationLadderTest {
     @Test
     void allergenConstraintIsNeverRecordedAsARelaxableStep() {
         RecommendationIntent intent = new RecommendationIntent(
-                false, false, false, false, Set.of(), null, null,
+                false, false, false, false, Set.of(), Set.of(), null, null,
                 null, null, null, null);
 
         AiRetrievalResult result = service.retrieve(new AiRetrievalQuery(

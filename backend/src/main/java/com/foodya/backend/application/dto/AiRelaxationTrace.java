@@ -11,14 +11,21 @@ import java.util.List;
  */
 public record AiRelaxationTrace(
         List<String> steps,
-        boolean exhausted
+        boolean exhausted,
+        List<String> statedConstraints
 ) {
 
     public AiRelaxationTrace {
         steps = steps == null ? List.of() : List.copyOf(steps);
+        statedConstraints = statedConstraints == null ? List.of() : List.copyOf(statedConstraints);
+    }
+
+    /** Retains the two-argument shape for callers that do not track the stated constraints. */
+    public AiRelaxationTrace(List<String> steps, boolean exhausted) {
+        this(steps, exhausted, List.of());
     }
 
     public static AiRelaxationTrace none() {
-        return new AiRelaxationTrace(List.of(), false);
+        return new AiRelaxationTrace(List.of(), false, List.of());
     }
 }

@@ -365,7 +365,8 @@ class RagEvaluationHarnessTests {
                     .filter(value -> !value.isBlank())
                     .isPresent();
             if ("google".equalsIgnoreCase(requested) && keyPresent) {
-                return new AiEmbeddingAdapter(new GoogleAiStudioClient(apiSecretsProvider, objectMapper));
+                return new AiEmbeddingAdapter(new GoogleAiStudioClient(
+                        apiSecretsProvider, objectMapper, "gemini-2.5-flash"));
             }
             return new DeterministicLocalEmbedding();
         }

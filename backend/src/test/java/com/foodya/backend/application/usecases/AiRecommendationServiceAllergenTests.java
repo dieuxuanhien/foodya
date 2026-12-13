@@ -163,7 +163,7 @@ class AiRecommendationServiceAllergenTests {
 
     private com.foodya.backend.application.dto.RecommendationIntent intent() {
         return new com.foodya.backend.application.dto.RecommendationIntent(
-                false, false, false, false, Set.of(), null,
+                false, false, false, false, Set.of(), Set.of(), null,
                 com.foodya.backend.application.dto.MealTypePreference.ANY,
                 null, null, null, null);
     }

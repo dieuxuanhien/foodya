@@ -272,7 +272,7 @@ class AiGenerationServiceTest {
     }
 
     private RecommendationIntent intent(boolean nearby) {
-        return new RecommendationIntent(nearby, false, false, false, Set.of(), null,
+        return new RecommendationIntent(nearby, false, false, false, Set.of(), Set.of(), null,
                 MealTypePreference.ANY, null, null, null, null);
     }
 
