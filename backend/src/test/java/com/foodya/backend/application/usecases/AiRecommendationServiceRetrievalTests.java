@@ -2,6 +2,7 @@ package com.foodya.backend.application.usecases;
 
 import com.foodya.backend.application.dto.AiRetrievalCandidate;
 import com.foodya.backend.application.dto.AiRetrievalRequest;
+import com.foodya.backend.application.usecases.ai.AiIntentRetrievalService;
 import com.foodya.backend.domain.entities.MenuItem;
 import com.foodya.backend.domain.entities.Restaurant;
 import com.foodya.backend.domain.value_objects.RestaurantStatus;
@@ -35,10 +36,11 @@ class AiRecommendationServiceRetrievalTests {
 
     private com.foodya.backend.application.ports.out.AiEmbeddingPort aiEmbeddingPort;
     private com.foodya.backend.application.ports.out.AiCatalogVectorPort aiCatalogVectorPort;
+    private com.foodya.backend.application.ports.out.AiCatalogIndexPort aiCatalogIndexPort;
     private com.foodya.backend.application.ports.out.MenuItemPort menuItemPort;
     private com.foodya.backend.application.ports.out.RestaurantPort restaurantPort;
     private com.foodya.backend.application.ports.out.UserAccountPort userAccountPort;
-    private com.foodya.backend.application.ports.out.AiDraftPort aiDraftPort;
+    private com.foodya.backend.application.ports.out.AiGenerationPort aiGenerationPort;
     private com.foodya.backend.application.ports.out.WeatherContextPort weatherContextPort;
     private com.foodya.backend.application.ports.out.AiChatHistoryPort aiChatHistoryPort;
     private com.foodya.backend.application.ports.out.SystemParameterPort systemParameterPort;
@@ -51,10 +53,11 @@ class AiRecommendationServiceRetrievalTests {
     void setUp() {
         aiEmbeddingPort = mock(com.foodya.backend.application.ports.out.AiEmbeddingPort.class);
         aiCatalogVectorPort = mock(com.foodya.backend.application.ports.out.AiCatalogVectorPort.class);
+        aiCatalogIndexPort = mock(com.foodya.backend.application.ports.out.AiCatalogIndexPort.class);
         menuItemPort = mock(com.foodya.backend.application.ports.out.MenuItemPort.class);
         restaurantPort = mock(com.foodya.backend.application.ports.out.RestaurantPort.class);
         userAccountPort = mock(com.foodya.backend.application.ports.out.UserAccountPort.class);
-        aiDraftPort = mock(com.foodya.backend.application.ports.out.AiDraftPort.class);
+        aiGenerationPort = mock(com.foodya.backend.application.ports.out.AiGenerationPort.class);
         weatherContextPort = mock(com.foodya.backend.application.ports.out.WeatherContextPort.class);
         aiChatHistoryPort = mock(com.foodya.backend.application.ports.out.AiChatHistoryPort.class);
         systemParameterPort = mock(com.foodya.backend.application.ports.out.SystemParameterPort.class);
@@ -69,18 +72,20 @@ class AiRecommendationServiceRetrievalTests {
         when(menuItemPort.findByActiveTrueAndDeletedAtIsNullAndNameContainingIgnoreCase(anyString()))
                 .thenReturn(List.of());
 
-        service = new AiRecommendationService(
-                aiEmbeddingPort,
-                aiCatalogVectorPort,
+        AiIntentRetrievalService retrieval = new AiIntentRetrievalService(
                 menuItemPort,
                 restaurantPort,
-                userAccountPort,
-                aiDraftPort,
-                weatherContextPort,
-                aiChatHistoryPort,
                 systemParameterPort,
                 geoPort,
-                weatherCacheService);
+                weatherCacheService,
+                aiEmbeddingPort,
+                aiCatalogVectorPort,
+                aiCatalogIndexPort);
+        service = new AiRecommendationService(
+                retrieval,
+                aiGenerationPort,
+                userAccountPort,
+                aiChatHistoryPort);
     }
 
     @Test
@@ -94,7 +99,7 @@ class AiRecommendationServiceRetrievalTests {
         assertThat(candidates)
                 .allSatisfy(candidate -> assertThat(candidate.menuItemId()).isNotNull());
 
-        verifyNoInteractions(aiDraftPort);
+        verifyNoInteractions(aiGenerationPort);
     }
 
     @Test
