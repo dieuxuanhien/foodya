@@ -185,7 +185,8 @@ public class AppConfig {
 			PaginationPolicy paginationPolicy,
 			AuditLogService auditLogService,
 			OrderPaymentPort orderPaymentPort,
-			OrderClosureService orderClosureService) {
+			OrderClosureService orderClosureService,
+			CatalogChangeEventPort catalogChangeEventPort) {
 		return new AdminGovernanceService(
 				adminRestaurantPort,
 				adminOrderPort,
@@ -197,7 +198,8 @@ public class AppConfig {
 				paginationPolicy,
 				auditLogService,
 				orderPaymentPort,
-				orderClosureService
+				orderClosureService,
+				catalogChangeEventPort
 		);
 	}
 
