@@ -5,6 +5,8 @@ import com.foodya.backend.infrastructure.config.ApiSecretsProvider;
 import com.foodya.backend.application.constants.IntegrationKeyCatalog;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
@@ -25,6 +27,7 @@ import java.util.concurrent.TimeUnit;
 @Component
 public class GoogleAiStudioClient {
 
+    private static final Logger LOG = LoggerFactory.getLogger(GoogleAiStudioClient.class);
     private static final String GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com";
         private static final String GENERATION_MODEL = "gemini-2.5-flash";
         private static final String EMBEDDING_MODEL = "gemini-embedding-001";
@@ -44,8 +47,10 @@ public class GoogleAiStudioClient {
     // batchEmbedContents accepts at most 100 requests per call.
     private static final int EMBED_BATCH_SIZE = 100;
     // Bounded in-flight batch requests; never one provider call per item in sequence.
-    private static final int EMBED_MAX_IN_FLIGHT = 4;
+    private static final int EMBED_MAX_IN_FLIGHT = 2;
     private static final long EMBED_BATCH_TIMEOUT_SECONDS = 60;
+    /** The free tier rejects bursts; retry with backoff instead of dropping the batch. */
+    private static final int EMBED_MAX_ATTEMPTS = 5;
 
     private final RestClient restClient;
     private final RestClient generationRestClient;
@@ -164,14 +169,26 @@ public class GoogleAiStudioClient {
                 // RETRIEVAL_QUERY (the search text) and RETRIEVAL_DOCUMENT (the indexed text).
                 Map<String, Object> payload = buildEmbeddingPayload(text, taskType);
 
-                String raw = restClient.post()
-                                .uri(uriBuilder -> uriBuilder
-                                                .path("/v1beta/models/" + EMBEDDING_MODEL + ":embedContent")
-                                                .queryParam("key", apiKey)
-                                                .build())
-                                .body(Objects.requireNonNull(payload))
-                                .retrieve()
-                                .body(String.class);
+                String raw = null;
+                for (int attempt = 1; attempt <= EMBED_MAX_ATTEMPTS; attempt++) {
+                        try {
+                                raw = restClient.post()
+                                                .uri(uriBuilder -> uriBuilder
+                                                                .path("/v1beta/models/" + EMBEDDING_MODEL + ":embedContent")
+                                                                .queryParam("key", apiKey)
+                                                                .build())
+                                                .body(Objects.requireNonNull(payload))
+                                                .retrieve()
+                                                .body(String.class);
+                                break;
+                        } catch (HttpClientErrorException.TooManyRequests ex) {
+                                if (attempt == EMBED_MAX_ATTEMPTS) {
+                                        LOG.warn("Embedding rate limited after {} attempts", attempt);
+                                        return List.of();
+                                }
+                                sleepBackoff(attempt);
+                        }
+                }
 
                 if (raw == null || raw.isBlank()) {
                         return List.of();
@@ -235,17 +252,34 @@ public class GoogleAiStudioClient {
                                 futures.add(executor.submit(() -> embedBatch(batch, taskType)));
                         }
                         List<List<Double>> result = new ArrayList<>(texts.size());
-                        for (Future<List<List<Double>>> future : futures) {
+                        for (int index = 0; index < futures.size(); index++) {
+                                List<String> batch = batches.get(index);
                                 try {
-                                        result.addAll(future.get(EMBED_BATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+                                        List<List<Double>> batchResult =
+                                                        futures.get(index).get(EMBED_BATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                                        if (batchResult.size() == batch.size()) {
+                                                result.addAll(batchResult);
+                                        } else {
+                                                LOG.warn("Embedding batch returned {} of {} vectors",
+                                                                batchResult.size(), batch.size());
+                                                addEmptyVectors(result, batch.size());
+                                        }
                                 } catch (Exception ex) {
-                                        // A failed batch yields empty embeddings; the index skips those rows.
-                                        return List.of();
+                                        // Keep the batches that did succeed; the index skips empty
+                                        // vectors and re-embeds them on the next rebuild.
+                                        LOG.warn("Embedding batch failed: {}", ex.getMessage());
+                                        addEmptyVectors(result, batch.size());
                                 }
                         }
                         return result;
                 } finally {
                         executor.shutdownNow();
+                }
+        }
+
+        private static void addEmptyVectors(List<List<Double>> target, int count) {
+                for (int index = 0; index < count; index++) {
+                        target.add(List.of());
                 }
         }
 
@@ -264,14 +298,26 @@ public class GoogleAiStudioClient {
 
                 Map<String, Object> payload = Map.of("requests", Objects.requireNonNull(requests));
 
-                String raw = restClient.post()
-                                .uri(uriBuilder -> uriBuilder
-                                                .path("/v1beta/models/" + EMBEDDING_MODEL + ":batchEmbedContents")
-                                                .queryParam("key", apiKey)
-                                                .build())
-                                .body(Objects.requireNonNull(payload))
-                                .retrieve()
-                                .body(String.class);
+                String raw = null;
+                for (int attempt = 1; attempt <= EMBED_MAX_ATTEMPTS; attempt++) {
+                        try {
+                                raw = restClient.post()
+                                                .uri(uriBuilder -> uriBuilder
+                                                                .path("/v1beta/models/" + EMBEDDING_MODEL + ":batchEmbedContents")
+                                                                .queryParam("key", apiKey)
+                                                                .build())
+                                                .body(Objects.requireNonNull(payload))
+                                                .retrieve()
+                                                .body(String.class);
+                                break;
+                        } catch (HttpClientErrorException.TooManyRequests ex) {
+                                if (attempt == EMBED_MAX_ATTEMPTS) {
+                                        LOG.warn("Embedding batch rate limited after {} attempts", attempt);
+                                        return List.of();
+                                }
+                                sleepBackoff(attempt);
+                        }
+                }
 
                 if (raw == null || raw.isBlank()) {
                         return List.of();
@@ -293,7 +339,20 @@ public class GoogleAiStudioClient {
                         }
                         return result;
                 } catch (Exception ex) {
+                        LOG.warn("Embedding batch parse failed: {}", ex.getMessage());
                         return List.of();
+                }
+        }
+
+        private static void sleepBackoff(int attempt) {
+                try {
+                        // Exponential backoff with jitter; the free tier rejects short bursts.
+                        long backoffMillis = Math.min(15_000L, 1_000L * (1L << (attempt - 1)));
+                        backoffMillis += (long) (Math.random() * 500);
+                        TimeUnit.MILLISECONDS.sleep(backoffMillis);
+                } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException("Embedding retry interrupted", ie);
                 }
         }
 

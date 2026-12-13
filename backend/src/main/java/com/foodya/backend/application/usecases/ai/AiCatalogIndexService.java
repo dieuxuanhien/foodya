@@ -12,6 +12,8 @@ import com.foodya.backend.domain.entities.MenuItem;
 import com.foodya.backend.domain.entities.Restaurant;
 import com.foodya.backend.domain.value_objects.MenuItemMetadata;
 import com.foodya.backend.domain.value_objects.RestaurantStatus;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -41,6 +43,7 @@ import java.util.UUID;
 public class AiCatalogIndexService implements AiCatalogIndexPort {
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final Logger LOG = LoggerFactory.getLogger(AiCatalogIndexService.class);
 
     private final AiEmbeddingPort aiEmbeddingPort;
     private final AiCatalogVectorPort aiCatalogVectorPort;
@@ -67,7 +70,10 @@ public class AiCatalogIndexService implements AiCatalogIndexPort {
         Map<UUID, String> existingHashes = aiCatalogVectorPort.findContentHashes();
 
         List<ChangedChunk> changed = new ArrayList<>();
-        for (MenuItem item : menuItemPort.findByActiveTrueAndAvailableTrueAndDeletedAtIsNull()) {
+        List<MenuItem> items = menuItemPort.findByActiveTrueAndAvailableTrueAndDeletedAtIsNull();
+        LOG.info("Catalog rebuild: items={} activeRestaurants={} existingChunks={}",
+                items.size(), activeRestaurants.size(), existingHashes.size());
+        for (MenuItem item : items) {
             Restaurant restaurant = activeRestaurants.get(item.getRestaurantId());
             if (restaurant == null) {
                 continue;
@@ -87,6 +93,7 @@ public class AiCatalogIndexService implements AiCatalogIndexPort {
         List<List<Double>> embeddings = aiEmbeddingPort.embedTexts(
                 changed.stream().map(chunk -> chunk.chunkText).toList(),
                 AiEmbeddingTaskType.DOCUMENT);
+        LOG.info("Catalog rebuild: changed={} embeddings={}", changed.size(), embeddings.size());
         List<AiCatalogChunkDocument> chunks = new ArrayList<>(changed.size());
         for (int index = 0; index < changed.size(); index++) {
             List<Double> embedding = index < embeddings.size() ? embeddings.get(index) : List.of();
