@@ -54,6 +54,7 @@ public class AiChatHistoryAdapter implements AiChatHistoryPort {
         entity.setContextLongitude(model.getContextLongitude());
         entity.setWeatherH3IndexRes8(model.getWeatherH3IndexRes8());
         entity.setExcludedAllergens(AllergenConstraint.serialize(model.getExcludedAllergens()));
+        entity.setRetrievalTraceJson(model.getRetrievalTraceJson());
         return entity;
     }
 
@@ -67,6 +68,7 @@ public class AiChatHistoryAdapter implements AiChatHistoryPort {
         data.setContextLongitude(entity.getContextLongitude());
         data.setWeatherH3IndexRes8(entity.getWeatherH3IndexRes8());
         data.setExcludedAllergens(AllergenConstraint.deserialize(entity.getExcludedAllergens()));
+        data.setRetrievalTraceJson(entity.getRetrievalTraceJson());
         data.setCreatedAt(entity.getCreatedAt());
         return data;
     }

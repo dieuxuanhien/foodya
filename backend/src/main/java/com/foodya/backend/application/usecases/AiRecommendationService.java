@@ -4,11 +4,14 @@ import com.foodya.backend.application.dto.AiChatHistoryData;
 import com.foodya.backend.application.dto.AiChatHistoryView;
 import com.foodya.backend.application.dto.AiChatResponseView;
 import com.foodya.backend.application.dto.AiGenerationRequest;
+import com.foodya.backend.application.dto.AiGenerationResult;
+import com.foodya.backend.application.dto.AiRecommendationChoice;
 import com.foodya.backend.application.dto.AiRecommendationItemView;
 import com.foodya.backend.application.dto.AiRetrievalCandidate;
 import com.foodya.backend.application.dto.AiRetrievalQuery;
 import com.foodya.backend.application.dto.AiRetrievalRequest;
 import com.foodya.backend.application.dto.AiRetrievalResult;
+import com.foodya.backend.application.dto.AiRetrievalTrace;
 import com.foodya.backend.application.dto.CreateAiChatRequest;
 import com.foodya.backend.application.dto.RecommendationIntent;
 import com.foodya.backend.application.exception.NotFoundException;
@@ -23,8 +26,10 @@ import com.foodya.backend.application.usecases.ai.AiIntentRetrievalService;
 import com.foodya.backend.domain.value_objects.AllergenConstraint;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -68,7 +73,9 @@ public class AiRecommendationService implements AiRecommendationUseCase, AiRetri
                 new AiRetrievalQuery(normalizedPrompt, conversationContext, intent,
                         request.lat(), request.lng(), excludedAllergens));
 
-        String responseSummary = aiGenerationPort.generateSummary(new AiGenerationRequest(
+        UUID requestId = UUID.randomUUID();
+        long generationStarted = System.nanoTime();
+        AiGenerationResult generation = aiGenerationPort.generate(new AiGenerationRequest(
                 normalizedPrompt,
                 conversationContext,
                 result.weatherSummary(),
@@ -76,9 +83,15 @@ public class AiRecommendationService implements AiRecommendationUseCase, AiRetri
                 intent,
                 result.maxShippingDistanceKm(),
                 excludedAllergens));
+        long generationLatencyMillis = generation.latencyMillis() > 0
+                ? generation.latencyMillis()
+                : Math.max(0L, (System.nanoTime() - generationStarted) / 1_000_000L);
+
+        String responseSummary = generation.summary();
         if (!excludedAllergens.isEmpty()) {
             responseSummary = AllergenDisclaimer.append(responseSummary, normalizedPrompt);
         }
+        List<AiRecommendationItemView> rendered = renderFromDatabase(result.recommendations(), generation.chosen());
 
         AiChatHistoryData history = new AiChatHistoryData();
         history.setUserId(customerUserId);
@@ -88,13 +101,21 @@ public class AiRecommendationService implements AiRecommendationUseCase, AiRetri
         history.setContextLongitude(request.lng());
         history.setWeatherH3IndexRes8(result.weatherH3IndexRes8());
         history.setExcludedAllergens(excludedAllergens);
+        history.setRetrievalTraceJson(new AiRetrievalTrace(
+                requestId,
+                result.candidates(),
+                rendered.stream().map(AiRecommendationItemView::menuItemId).toList(),
+                generation.fallbackFired(),
+                generation.promptTokens(),
+                generation.completionTokens(),
+                generationLatencyMillis).toJson());
         AiChatHistoryData saved = aiChatHistoryPort.save(history);
 
         return new AiChatResponseView(
                 saved.getId(),
                 saved.getPrompt(),
                 saved.getResponseSummary(),
-                result.recommendations(),
+                rendered,
                 saved.getCreatedAt()
         );
     }
@@ -109,8 +130,8 @@ public class AiRecommendationService implements AiRecommendationUseCase, AiRetri
 
     /**
      * Evaluation seam. Returns the ranked candidate list produced by the shipped deterministic
-     * ranking without invoking the language model. Scores are rank-derived (higher is better), so
-     * callers can measure ordering without a generation round-trip.
+     * ranking without invoking the language model. The scores are the scorer's own, so callers
+     * can measure ordering without a generation round-trip.
      */
     @Override
     public List<AiRetrievalCandidate> retrieve(AiRetrievalRequest request) {
@@ -121,14 +142,31 @@ public class AiRecommendationService implements AiRecommendationUseCase, AiRetri
         AiRetrievalResult result = aiRetrievalPort.retrieve(
                 new AiRetrievalQuery(prompt, request.conversationContext(), intent,
                         request.lat(), request.lng(), excludedAllergens));
-        List<AiRecommendationItemView> recommendations = result.recommendations();
-        List<AiRetrievalCandidate> candidates = new ArrayList<>(recommendations.size());
-        for (int i = 0; i < recommendations.size(); i++) {
-            candidates.add(new AiRetrievalCandidate(
-                    recommendations.get(i).menuItemId(),
-                    recommendations.size() - i));
+        return result.candidates();
+    }
+
+    /**
+     * Joins the validated model choices back onto the catalog rows retrieved for this request.
+     * Names, prices, images and restaurant details therefore always come from the database;
+     * the model contributes only the identifier and the reason.
+     */
+    private List<AiRecommendationItemView> renderFromDatabase(List<AiRecommendationItemView> candidates,
+                                                              List<AiRecommendationChoice> chosen) {
+        if (chosen.isEmpty()) {
+            return List.of();
         }
-        return candidates;
+        Map<UUID, AiRecommendationItemView> byId = new LinkedHashMap<>();
+        for (AiRecommendationItemView candidate : candidates) {
+            byId.put(candidate.menuItemId(), candidate);
+        }
+        List<AiRecommendationItemView> rendered = new ArrayList<>();
+        for (AiRecommendationChoice choice : chosen) {
+            AiRecommendationItemView candidate = byId.get(choice.menuItemId());
+            if (candidate != null) {
+                rendered.add(candidate.withReason(choice.reason()));
+            }
+        }
+        return rendered;
     }
 
     /**

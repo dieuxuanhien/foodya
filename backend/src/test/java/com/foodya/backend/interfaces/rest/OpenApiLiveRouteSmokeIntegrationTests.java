@@ -248,6 +248,7 @@ class OpenApiLiveRouteSmokeIntegrationTests {
             case "GET /api/v1/admin/batches" -> assertNot5xx(request("GET", "/api/v1/admin/batches", auth.adminAccess, null));
             case "GET /api/v1/admin/batches/{batchId}" -> assertNot5xx(request("GET", "/api/v1/admin/batches/" + randomId, auth.adminAccess, null));
             case "POST /api/v1/admin/batches/trigger-cycle" -> assertNot5xx(request("POST", "/api/v1/admin/batches/trigger-cycle", auth.adminAccess, null));
+            case "POST /api/v1/admin/ai/rebuild-catalog-embeddings" -> assertNot5xx(request("POST", "/api/v1/admin/ai/rebuild-catalog-embeddings", auth.adminAccess, null));
 
             case "GET /api/v1/admin/restaurants" -> assertNot5xx(request("GET", "/api/v1/admin/restaurants", auth.adminAccess, null));
             case "GET /api/v1/admin/restaurants/{id}" -> assertNot5xx(request("GET", "/api/v1/admin/restaurants/" + SEEDED_RESTAURANT_ID, auth.adminAccess, null));

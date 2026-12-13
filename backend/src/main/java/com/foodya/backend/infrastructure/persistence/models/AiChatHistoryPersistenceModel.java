@@ -39,6 +39,9 @@ public class AiChatHistoryPersistenceModel {
     @Column(name = "excluded_allergens", columnDefinition = "text")
     private String excludedAllergens;
 
+    @Column(name = "retrieval_trace", columnDefinition = "text")
+    private String retrievalTraceJson;
+
     @Column(name = "created_at", nullable = false)
     private OffsetDateTime createdAt;
 
@@ -122,6 +125,14 @@ public class AiChatHistoryPersistenceModel {
 
     public void setExcludedAllergens(String excludedAllergens) {
         this.excludedAllergens = excludedAllergens;
+    }
+
+    public String getRetrievalTraceJson() {
+        return retrievalTraceJson;
+    }
+
+    public void setRetrievalTraceJson(String retrievalTraceJson) {
+        this.retrievalTraceJson = retrievalTraceJson;
     }
 
     public OffsetDateTime getCreatedAt() {

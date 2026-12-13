@@ -1,6 +1,7 @@
 package com.foodya.backend.application.usecases;
 
 import com.foodya.backend.application.dto.AiChatHistoryData;
+import com.foodya.backend.application.dto.AiGenerationResult;
 import com.foodya.backend.application.dto.AiChatResponseView;
 import com.foodya.backend.application.dto.CreateAiChatRequest;
 import com.foodya.backend.application.ports.out.AiChatHistoryPort;
@@ -60,7 +61,8 @@ class AiRecommendationServiceAllergenTests {
         when(aiRetrievalPort.parseIntent(anyString())).thenReturn(intent());
         when(aiChatHistoryPort.findByUserIdOrderByCreatedAtDesc(customerId)).thenReturn(List.of());
         when(aiRetrievalPort.retrieve(any())).thenReturn(retrievalResult());
-        when(aiGenerationPort.generateSummary(any())).thenReturn("Some recommendations.");
+        when(aiGenerationPort.generate(any())).thenReturn(
+                new AiGenerationResult("Some recommendations.", List.of(), false, 0, 0, 0L));
         when(aiChatHistoryPort.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
     }
 
@@ -168,6 +170,6 @@ class AiRecommendationServiceAllergenTests {
 
     private com.foodya.backend.application.dto.AiRetrievalResult retrievalResult() {
         return new com.foodya.backend.application.dto.AiRetrievalResult(
-                List.of(), "not available", null, new BigDecimal("15"));
+                List.of(), List.of(), "not available", null, new BigDecimal("15"));
     }
 }

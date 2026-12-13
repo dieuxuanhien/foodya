@@ -5,10 +5,15 @@ import com.foodya.backend.infrastructure.config.ApiSecretsProvider;
 import com.foodya.backend.application.constants.IntegrationKeyCatalog;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -23,6 +28,12 @@ public class GoogleAiStudioClient {
     private static final String GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com";
         private static final String GENERATION_MODEL = "gemini-2.5-flash";
         private static final String EMBEDDING_MODEL = "gemini-embedding-001";
+    // Generation must answer inside NFR11's four-second budget; the provider call itself is
+    // capped at three seconds so the deterministic fallback fits comfortably inside it.
+    private static final long GENERATION_TIMEOUT_SECONDS = 3;
+    private static final long GENERATION_CONNECT_TIMEOUT_MILLIS = 1_000;
+    private static final double GENERATION_TEMPERATURE = 0.2;
+    private static final int GENERATION_MAX_OUTPUT_TOKENS = 512;
     // batchEmbedContents accepts at most 100 requests per call.
     private static final int EMBED_BATCH_SIZE = 100;
     // Bounded in-flight batch requests; never one provider call per item in sequence.
@@ -30,32 +41,112 @@ public class GoogleAiStudioClient {
     private static final long EMBED_BATCH_TIMEOUT_SECONDS = 60;
 
     private final RestClient restClient;
+    private final RestClient generationRestClient;
     private final ApiSecretsProvider apiSecretsProvider;
         private final ObjectMapper objectMapper;
+    private final AiProviderCircuitBreaker circuitBreaker;
 
+        @org.springframework.beans.factory.annotation.Autowired
         public GoogleAiStudioClient(ApiSecretsProvider apiSecretsProvider,
                                                                  ObjectMapper objectMapper) {
+        this(apiSecretsProvider, objectMapper, new AiProviderCircuitBreaker(3, 30_000L));
+        }
+
+        GoogleAiStudioClient(ApiSecretsProvider apiSecretsProvider,
+                             ObjectMapper objectMapper,
+                             AiProviderCircuitBreaker circuitBreaker) {
         this.apiSecretsProvider = apiSecretsProvider;
                 this.objectMapper = objectMapper;
+        this.circuitBreaker = circuitBreaker;
         this.restClient = RestClient.builder().baseUrl(GEMINI_ENDPOINT).build();
+        HttpClient httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofMillis(GENERATION_CONNECT_TIMEOUT_MILLIS))
+                .build();
+        JdkClientHttpRequestFactory generationRequestFactory = new JdkClientHttpRequestFactory(httpClient);
+        generationRequestFactory.setReadTimeout(Duration.ofSeconds(GENERATION_TIMEOUT_SECONDS));
+        this.generationRestClient = RestClient.builder()
+                .requestFactory(generationRequestFactory)
+                .baseUrl(GEMINI_ENDPOINT)
+                .build();
     }
 
-    public String generateRecommendationDraft(String prompt) {
+    public String generateRecommendationDraft(String systemInstruction, String userContent) {
+        if (!circuitBreaker.allowRequest()) {
+            throw new IllegalStateException("AI provider circuit breaker is open");
+        }
+
         String apiKey = apiSecretsProvider.get(IntegrationKeyCatalog.GOOGLE_AI_STUDIO_API_KEY)
                 .orElseThrow(() -> new IllegalStateException("Missing Google AI Studio API key"));
 
-        Map<String, Object> payload = Map.of(
-                "contents", new Object[]{Map.of("parts", new Object[]{Map.of("text", prompt)})}
-        );
+        Map<String, Object> payload = buildGenerationPayload(systemInstruction, userContent);
 
-        return restClient.post()
-                .uri(uriBuilder -> uriBuilder
-                        .path("/v1beta/models/" + GENERATION_MODEL + ":generateContent")
-                        .queryParam("key", apiKey)
-                        .build())
-                .body(Objects.requireNonNull(payload))
-                .retrieve()
-                .body(String.class);
+        try {
+            String raw = generationRestClient.post()
+                    .uri(uriBuilder -> uriBuilder
+                            .path("/v1beta/models/" + GENERATION_MODEL + ":generateContent")
+                            .queryParam("key", apiKey)
+                            .build())
+                    .body(payload)
+                    .retrieve()
+                    .body(String.class);
+            circuitBreaker.recordSuccess();
+            return raw;
+        } catch (HttpClientErrorException.TooManyRequests ex) {
+            circuitBreaker.recordQuotaExhausted();
+            throw ex;
+        } catch (RuntimeException ex) {
+            circuitBreaker.recordFailure();
+            throw ex;
+        }
+    }
+
+    /**
+     * The generation payload keeps the system instruction in its own provider field and
+     * constrains the response to the recommendation schema. Free-text output is impossible.
+     */
+    static Map<String, Object> buildGenerationPayload(String systemInstruction, String userContent) {
+        Map<String, Object> generationConfig = new LinkedHashMap<>();
+        generationConfig.put("temperature", GENERATION_TEMPERATURE);
+        generationConfig.put("responseMimeType", "application/json");
+        generationConfig.put("responseSchema", buildRecommendationResponseSchema());
+        generationConfig.put("maxOutputTokens", GENERATION_MAX_OUTPUT_TOKENS);
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("systemInstruction",
+                Map.of("parts", new Object[]{Map.of("text", systemInstruction)}));
+        payload.put("contents", new Object[]{
+                Map.of("role", "user", "parts", new Object[]{Map.of("text", userContent)})
+        });
+        payload.put("generationConfig", generationConfig);
+        return payload;
+    }
+
+    /**
+     * Gemini responseSchema for { recommendations: [{menu_item_id, reason}], answer }.
+     */
+    static Map<String, Object> buildRecommendationResponseSchema() {
+        Map<String, Object> recommendationProperties = new LinkedHashMap<>();
+        recommendationProperties.put("menu_item_id", Map.of("type", "STRING"));
+        recommendationProperties.put("reason", Map.of("type", "STRING"));
+
+        Map<String, Object> recommendationItem = new LinkedHashMap<>();
+        recommendationItem.put("type", "OBJECT");
+        recommendationItem.put("properties", recommendationProperties);
+        recommendationItem.put("required", List.of("menu_item_id", "reason"));
+
+        Map<String, Object> recommendations = new LinkedHashMap<>();
+        recommendations.put("type", "ARRAY");
+        recommendations.put("items", recommendationItem);
+
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("recommendations", recommendations);
+        properties.put("answer", Map.of("type", "STRING"));
+
+        Map<String, Object> schema = new LinkedHashMap<>();
+        schema.put("type", "OBJECT");
+        schema.put("properties", properties);
+        schema.put("required", List.of("recommendations", "answer"));
+        return schema;
     }
 
         public List<Double> embedText(String text, AiEmbeddingTaskType taskType) {

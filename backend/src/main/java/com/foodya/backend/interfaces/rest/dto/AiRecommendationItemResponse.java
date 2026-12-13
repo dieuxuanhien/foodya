@@ -11,6 +11,7 @@ public record AiRecommendationItemResponse(
         BigDecimal price,
         BigDecimal distanceKm,
         BigDecimal restaurantRating,
-        String reason
+        String reason,
+        String imageUrl
 ) {
 }
