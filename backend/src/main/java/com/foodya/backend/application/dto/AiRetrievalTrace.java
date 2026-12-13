@@ -17,8 +17,13 @@ public record AiRetrievalTrace(
         boolean fallbackFired,
         int promptTokens,
         int completionTokens,
-        long latencyMillis
+        long latencyMillis,
+        List<String> relaxedConstraints
 ) {
+
+    public AiRetrievalTrace {
+        relaxedConstraints = relaxedConstraints == null ? List.of() : List.copyOf(relaxedConstraints);
+    }
 
     public String toJson() {
         String candidateJson = candidates.stream()
@@ -35,6 +40,9 @@ public record AiRetrievalTrace(
                 + ",\"prompt_tokens\":" + promptTokens
                 + ",\"completion_tokens\":" + completionTokens
                 + ",\"latency_ms\":" + latencyMillis
+                + ",\"relaxed_constraints\":" + relaxedConstraints.stream()
+                        .map(step -> "\"" + step + "\"")
+                        .collect(Collectors.joining(",", "[", "]"))
                 + "}";
     }
 }

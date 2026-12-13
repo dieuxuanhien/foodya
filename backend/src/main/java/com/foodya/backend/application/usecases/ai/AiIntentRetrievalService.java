@@ -3,6 +3,7 @@ package com.foodya.backend.application.usecases.ai;
 import com.foodya.backend.application.dto.AiCatalogSearchQuery;
 import com.foodya.backend.application.dto.AiCatalogVectorHit;
 import com.foodya.backend.application.dto.AiRecommendationItemView;
+import com.foodya.backend.application.dto.AiRelaxationTrace;
 import com.foodya.backend.application.dto.AiRetrievalCandidate;
 import com.foodya.backend.application.dto.AiRetrievalQuery;
 import com.foodya.backend.application.dto.AiRetrievalResult;
@@ -178,51 +179,89 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         WeatherContext weather = resolveWeatherContext(request.lat(), request.lng());
         BigDecimal maxShippingDistanceKm = maxShippingDistanceKm();
         boolean locationProvided = request.lat() != null && request.lng() != null;
-        Map<UUID, Double> vectorSimilarityByMenuItem = retrieveVectorSimilarity(
-                normalizedPrompt,
-                intent,
-                request.lat(),
-                request.lng(),
-                maxShippingDistanceKm,
-                activeRestaurants,
-                activeMenuItemsById,
-                request.excludedAllergens()
-        );
-
         Map<UUID, BigDecimal> distanceByRestaurant = computeDistanceByRestaurant(
                 activeRestaurants,
                 request.lat(),
                 request.lng(),
                 maxShippingDistanceKm
         );
-
-        List<MenuItem> candidateItems = resolveCandidateItems(
-                tokens,
-                normalizedPrompt,
-                activeRestaurants,
-                activeMenuItemsById,
-                vectorSimilarityByMenuItem,
-                distanceByRestaurant,
-                locationProvided,
-                intent,
-                request.excludedAllergens()
-        );
         String loweredPrompt = normalizedPrompt.toLowerCase(Locale.ROOT);
+
+        // Empty-result relaxation ladder. Fixed order: radius, rating floor, budget ceiling.
+        // Cuisine carries no filter on the intent yet, so its slot is reserved. Allergens and
+        // availability are never relaxed — they are safety and orderability constraints, not
+        // preferences, and dropping them would either poison a customer or recommend a closed
+        // kitchen. Every step actually dropped is recorded for the response trace.
+        List<String> relaxedSteps = new ArrayList<>();
+        RecommendationIntent effectiveIntent = intent;
+        boolean applyRadius = true;
+        boolean applyRating = true;
+        boolean applyBudget = true;
+        List<ScoredMenuItem> ranked;
+
+        while (true) {
+            RecommendationIntent currentIntent = effectiveIntent;
+            Map<UUID, Double> vectorSimilarityByMenuItem = retrieveVectorSimilarity(
+                    normalizedPrompt,
+                    currentIntent,
+                    request.lat(),
+                    request.lng(),
+                    maxShippingDistanceKm,
+                    activeRestaurants,
+                    activeMenuItemsById,
+                    request.excludedAllergens(),
+                    applyRadius
+            );
+            List<MenuItem> candidateItems = resolveCandidateItems(
+                    tokens,
+                    normalizedPrompt,
+                    activeRestaurants,
+                    activeMenuItemsById,
+                    vectorSimilarityByMenuItem,
+                    distanceByRestaurant,
+                    locationProvided,
+                    currentIntent,
+                    request.excludedAllergens()
+            );
+            ranked = candidateItems.stream()
+                    .map(item -> new ScoredMenuItem(item, score(item,
+                            tokens,
+                            loweredPrompt,
+                            activeRestaurants,
+                            distanceByRestaurant,
+                            vectorSimilarityByMenuItem,
+                            currentIntent,
+                            weather.signal())))
+                    .sorted(Comparator.comparingInt(ScoredMenuItem::score).reversed()
+                            .thenComparing(scored -> scored.item().getName()))
+                    .limit(TOP_K_RECOMMENDATIONS)
+                    .toList();
+
+            if (!ranked.isEmpty()) {
+                break;
+            }
+            if (applyRadius) {
+                applyRadius = false;
+                relaxedSteps.add("radius");
+                continue;
+            }
+            if (applyRating) {
+                applyRating = false;
+                effectiveIntent = withoutRating(effectiveIntent);
+                relaxedSteps.add("rating");
+                continue;
+            }
+            if (applyBudget) {
+                applyBudget = false;
+                effectiveIntent = withoutBudget(effectiveIntent);
+                relaxedSteps.add("budget");
+                continue;
+            }
+            break;
+        }
+
         List<AiRecommendationItemView> recommendations = new ArrayList<>();
         List<AiRetrievalCandidate> candidates = new ArrayList<>();
-        List<ScoredMenuItem> ranked = candidateItems.stream()
-                .map(item -> new ScoredMenuItem(item, score(item,
-                        tokens,
-                        loweredPrompt,
-                        activeRestaurants,
-                        distanceByRestaurant,
-                        vectorSimilarityByMenuItem,
-                        intent,
-                        weather.signal())))
-                .sorted(Comparator.comparingInt(ScoredMenuItem::score).reversed()
-                        .thenComparing(scored -> scored.item().getName()))
-                .limit(TOP_K_RECOMMENDATIONS)
-                .toList();
 
         for (ScoredMenuItem scored : ranked) {
             MenuItem item = scored.item();
@@ -236,7 +275,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                     item.getPrice(),
                     distanceKm,
                     restaurant.getAvgRating(),
-                    reason(item, loweredPrompt, distanceKm, restaurant.getAvgRating(), weather.signal(), intent),
+                    reason(item, loweredPrompt, distanceKm, restaurant.getAvgRating(), weather.signal(), effectiveIntent),
                     item.getMetadata() == null ? List.of() : item.getMetadata().getAllergens(),
                     item.getImageUrl()));
             candidates.add(new AiRetrievalCandidate(item.getId(), scored.score()));
@@ -247,8 +286,39 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                 candidates,
                 weather.summary(),
                 weather.weatherH3IndexRes8(),
-                maxShippingDistanceKm
+                maxShippingDistanceKm,
+                new AiRelaxationTrace(relaxedSteps, ranked.isEmpty())
         );
+    }
+
+    private static RecommendationIntent withoutRating(RecommendationIntent intent) {
+        return new RecommendationIntent(
+                intent.nearbyRestaurantQuery(),
+                intent.preferSpicy(),
+                intent.requireNotSpicy(),
+                intent.requireVegetarian(),
+                intent.requiredProteins(),
+                intent.requireWarm(),
+                intent.mealTypePreference(),
+                intent.minPrice(),
+                intent.maxPrice(),
+                null,
+                intent.peopleCount());
+    }
+
+    private static RecommendationIntent withoutBudget(RecommendationIntent intent) {
+        return new RecommendationIntent(
+                intent.nearbyRestaurantQuery(),
+                intent.preferSpicy(),
+                intent.requireNotSpicy(),
+                intent.requireVegetarian(),
+                intent.requiredProteins(),
+                intent.requireWarm(),
+                intent.mealTypePreference(),
+                null,
+                null,
+                intent.minRestaurantRating(),
+                intent.peopleCount());
     }
 
     private List<MenuItem> resolveCandidateItems(List<String> tokens,
@@ -488,7 +558,8 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                                                        BigDecimal maxShippingDistanceKm,
                                                        Map<UUID, Restaurant> activeRestaurants,
                                                        Map<UUID, MenuItem> activeMenuItemsById,
-                                                       Set<String> excludedAllergens) {
+                                                       Set<String> excludedAllergens,
+                                                       boolean applyRadius) {
         if (!aiCatalogVectorPort.isReady()) {
             return Map.of();
         }
@@ -502,7 +573,9 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                 return Map.of();
             }
 
-            Set<String> h3Cells = deliveryRadiusCells(lat, lng, maxShippingDistanceKm);
+            Set<String> h3Cells = applyRadius
+                    ? deliveryRadiusCells(lat, lng, maxShippingDistanceKm)
+                    : Set.of();
             // Allergens are a hard safety constraint, never a ranking signal. They are applied
             // in SQL (unknown/empty data is excluded too) and are never relaxed by the
             // empty-result ladder — see AiRetrievalQuery.nonRelaxableConstraints().
