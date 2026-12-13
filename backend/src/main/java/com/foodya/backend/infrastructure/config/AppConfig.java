@@ -13,6 +13,9 @@ import com.foodya.backend.infrastructure.integration.GoongMapsClient;
 import com.foodya.backend.application.usecases.DriverLifecycleService;
 import com.foodya.backend.application.support.PaginationPolicy;
 import com.foodya.backend.application.usecases.*;
+import com.foodya.backend.application.usecases.ai.AiCatalogIndexService;
+import com.foodya.backend.application.usecases.ai.AiGenerationService;
+import com.foodya.backend.application.usecases.ai.AiIntentRetrievalService;
 import com.foodya.backend.application.usecases.policy.BackupPolicyEnforcementService;
 import com.foodya.backend.application.usecases.policy.RetentionPolicyEnforcementService;
 import com.foodya.backend.application.ports.out.*;
@@ -202,19 +205,38 @@ public class AppConfig {
 	}
 
 	@Bean
-	public AiRecommendationService aiRecommendationService(
+	public AiCatalogIndexPort aiCatalogIndexService(
 			AiEmbeddingPort aiEmbeddingPort,
-			AiCatalogVectorPort aiCatalogVectorPort,
+			AiCatalogVectorPort aiCatalogVectorPort) {
+		return new AiCatalogIndexService(aiEmbeddingPort, aiCatalogVectorPort);
+	}
+
+	@Bean
+	public AiRetrievalPort aiIntentRetrievalService(
 			MenuItemPort menuItemPort,
 			RestaurantPort restaurantPort,
-			UserAccountPort userAccountPort,
-			AiDraftPort aiDraftPort,
-			WeatherContextPort weatherContextPort,
-			AiChatHistoryPort aiChatHistoryPort,
 			SystemParameterPort systemParameterPort,
 			GeoPort geoPort,
-			WeatherCacheService weatherCacheService) {
-		return new AiRecommendationService(aiEmbeddingPort, aiCatalogVectorPort, menuItemPort, restaurantPort, userAccountPort, aiDraftPort, weatherContextPort, aiChatHistoryPort, systemParameterPort, geoPort, weatherCacheService);
+			WeatherCacheService weatherCacheService,
+			AiEmbeddingPort aiEmbeddingPort,
+			AiCatalogVectorPort aiCatalogVectorPort,
+			AiCatalogIndexPort aiCatalogIndexPort) {
+		return new AiIntentRetrievalService(menuItemPort, restaurantPort, systemParameterPort, geoPort,
+				weatherCacheService, aiEmbeddingPort, aiCatalogVectorPort, aiCatalogIndexPort);
+	}
+
+	@Bean
+	public AiGenerationPort aiGenerationService(AiDraftPort aiDraftPort) {
+		return new AiGenerationService(aiDraftPort);
+	}
+
+	@Bean
+	public AiRecommendationService aiRecommendationService(
+			AiRetrievalPort aiRetrievalPort,
+			AiGenerationPort aiGenerationPort,
+			UserAccountPort userAccountPort,
+			AiChatHistoryPort aiChatHistoryPort) {
+		return new AiRecommendationService(aiRetrievalPort, aiGenerationPort, userAccountPort, aiChatHistoryPort);
 	}
 
 	@Bean
