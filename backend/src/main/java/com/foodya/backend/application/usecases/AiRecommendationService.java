@@ -5,11 +5,14 @@ import com.foodya.backend.application.dto.AiChatResponseView;
 import com.foodya.backend.application.dto.AiCatalogChunkDocument;
 import com.foodya.backend.application.dto.AiCatalogVectorHit;
 import com.foodya.backend.application.dto.AiRecommendationItemView;
+import com.foodya.backend.application.dto.AiRetrievalCandidate;
+import com.foodya.backend.application.dto.AiRetrievalRequest;
 import com.foodya.backend.application.dto.CreateAiChatRequest;
 import com.foodya.backend.application.dto.AiChatHistoryData;
 import com.foodya.backend.application.dto.WeatherData;
 import com.foodya.backend.application.exception.NotFoundException;
 import com.foodya.backend.application.ports.in.AiRecommendationUseCase;
+import com.foodya.backend.application.ports.in.AiRetrievalUseCase;
 import com.foodya.backend.application.ports.out.AiCatalogVectorPort;
 import com.foodya.backend.application.ports.out.AiChatHistoryPort;
 import com.foodya.backend.application.ports.out.AiDraftPort;
@@ -43,7 +46,7 @@ import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-public class AiRecommendationService implements AiRecommendationUseCase {
+public class AiRecommendationService implements AiRecommendationUseCase, AiRetrievalUseCase {
 
     private static final int TOP_K_RECOMMENDATIONS = 5;
     private static final int RAG_TOP_K = 40;
@@ -117,56 +120,22 @@ public class AiRecommendationService implements AiRecommendationUseCase {
         userAccountPort.findById(customerUserId)
             .orElseThrow(() -> new NotFoundException("user not found"));
         String normalizedPrompt = request.prompt().trim();
-        List<String> tokens = tokenize(normalizedPrompt);
-        RecommendationIntent intent = parseIntent(normalizedPrompt, tokens);
-        Map<UUID, Restaurant> activeRestaurants = activeRestaurantsById();
-        Map<UUID, MenuItem> activeMenuItemsById = activeMenuItemsById(activeRestaurants.keySet());
-        WeatherContext weather = resolveWeatherContext(request.lat(), request.lng());
-        BigDecimal maxShippingDistanceKm = maxShippingDistanceKm();
-        boolean locationProvided = request.lat() != null && request.lng() != null;
         String conversationContext = recentConversationContext(customerUserId);
-        Map<UUID, Double> vectorSimilarityByMenuItem = retrieveVectorSimilarity(
+        RetrievalContext retrieval = resolveRetrievalContext(
             normalizedPrompt,
-            conversationContext,
-            activeRestaurants,
-            activeMenuItemsById
-        );
-
-        Map<UUID, BigDecimal> distanceByRestaurant = computeDistanceByRestaurant(
-            activeRestaurants,
             request.lat(),
             request.lng(),
-            maxShippingDistanceKm
+            conversationContext
         );
-
-        List<MenuItem> candidateItems = resolveCandidateItems(
-            tokens,
-            normalizedPrompt,
-            activeRestaurants,
-            activeMenuItemsById,
-            vectorSimilarityByMenuItem,
-            distanceByRestaurant,
-            locationProvided,
-            intent
-        );
-        List<AiRecommendationItemView> recommendations = recommend(
-            candidateItems,
-            activeRestaurants,
-            distanceByRestaurant,
-            vectorSimilarityByMenuItem,
-            tokens,
-            normalizedPrompt,
-            intent,
-            weather.signal()
-        );
+        List<AiRecommendationItemView> recommendations = recommend(retrieval);
 
         String aiDraft = generateAiDraft(normalizedPrompt,
-            weather,
+            retrieval.weather(),
             recommendations,
-            intent,
-            maxShippingDistanceKm,
+            retrieval.intent(),
+            retrieval.maxShippingDistanceKm(),
             conversationContext);
-        String responseSummary = buildSummary(aiDraft, recommendations, intent);
+        String responseSummary = buildSummary(aiDraft, recommendations, retrieval.intent());
 
         AiChatHistoryData history = new AiChatHistoryData();
         history.setUserId(customerUserId);
@@ -174,7 +143,7 @@ public class AiRecommendationService implements AiRecommendationUseCase {
         history.setResponseSummary(responseSummary);
         history.setContextLatitude(request.lat());
         history.setContextLongitude(request.lng());
-        history.setWeatherH3IndexRes8(weather.weatherH3IndexRes8());
+        history.setWeatherH3IndexRes8(retrieval.weather().weatherH3IndexRes8());
         AiChatHistoryData saved = aiChatHistoryPort.save(history);
 
         return new AiChatResponseView(
@@ -271,31 +240,98 @@ public class AiRecommendationService implements AiRecommendationUseCase {
                 .toList();
     }
 
-    private List<AiRecommendationItemView> recommend(List<MenuItem> candidateItems,
-                                                     Map<UUID, Restaurant> activeRestaurants,
-                                                     Map<UUID, BigDecimal> distanceByRestaurant,
-                                                     Map<UUID, Double> vectorSimilarityByMenuItem,
-                                                     List<String> tokens,
-                                                     String prompt,
-                                                     RecommendationIntent intent,
-                                                     WeatherSignal weatherSignal) {
-        String loweredPrompt = prompt.toLowerCase(Locale.ROOT);
-        return candidateItems.stream()
-                .sorted(Comparator
-                    .comparingInt((MenuItem item) -> score(item,
-                        tokens,
+    @Override
+    public List<AiRetrievalCandidate> retrieve(AiRetrievalRequest request) {
+        String normalizedPrompt = request.prompt() == null ? "" : request.prompt().trim();
+        String conversationContext = request.conversationContext() == null
+                ? "none"
+                : request.conversationContext();
+        RetrievalContext retrieval = resolveRetrievalContext(
+                normalizedPrompt,
+                request.lat(),
+                request.lng(),
+                conversationContext
+        );
+        return rankCandidates(retrieval).stream()
+                .map(scored -> new AiRetrievalCandidate(scored.item().getId(), scored.score()))
+                .toList();
+    }
+
+    private RetrievalContext resolveRetrievalContext(String normalizedPrompt,
+                                                     BigDecimal lat,
+                                                     BigDecimal lng,
+                                                     String conversationContext) {
+        List<String> tokens = tokenize(normalizedPrompt);
+        RecommendationIntent intent = parseIntent(normalizedPrompt, tokens);
+        Map<UUID, Restaurant> activeRestaurants = activeRestaurantsById();
+        Map<UUID, MenuItem> activeMenuItemsById = activeMenuItemsById(activeRestaurants.keySet());
+        WeatherContext weather = resolveWeatherContext(lat, lng);
+        BigDecimal maxShippingDistanceKm = maxShippingDistanceKm();
+        boolean locationProvided = lat != null && lng != null;
+        Map<UUID, Double> vectorSimilarityByMenuItem = retrieveVectorSimilarity(
+            normalizedPrompt,
+            conversationContext,
+            activeRestaurants,
+            activeMenuItemsById
+        );
+        Map<UUID, BigDecimal> distanceByRestaurant = computeDistanceByRestaurant(
+            activeRestaurants,
+            lat,
+            lng,
+            maxShippingDistanceKm
+        );
+        List<MenuItem> candidateItems = resolveCandidateItems(
+            tokens,
+            normalizedPrompt,
+            activeRestaurants,
+            activeMenuItemsById,
+            vectorSimilarityByMenuItem,
+            distanceByRestaurant,
+            locationProvided,
+            intent
+        );
+        return new RetrievalContext(
+            normalizedPrompt,
+            tokens,
+            intent,
+            activeRestaurants,
+            activeMenuItemsById,
+            weather,
+            maxShippingDistanceKm,
+            locationProvided,
+            vectorSimilarityByMenuItem,
+            distanceByRestaurant,
+            candidateItems
+        );
+    }
+
+    private List<ScoredMenuItem> rankCandidates(RetrievalContext retrieval) {
+        String loweredPrompt = retrieval.prompt().toLowerCase(Locale.ROOT);
+        return retrieval.candidateItems().stream()
+                .map(item -> new ScoredMenuItem(item, score(
+                        item,
+                        retrieval.tokens(),
                         loweredPrompt,
-                        activeRestaurants,
-                        distanceByRestaurant,
-                        vectorSimilarityByMenuItem,
-                        intent,
-                        weatherSignal)).reversed()
-                        .thenComparing(MenuItem::getName)
-                )
+                        retrieval.activeRestaurants(),
+                        retrieval.distanceByRestaurant(),
+                        retrieval.vectorSimilarityByMenuItem(),
+                        retrieval.intent(),
+                        retrieval.weather().signal())))
+                .sorted(Comparator
+                        .comparingInt(ScoredMenuItem::score).reversed()
+                        .thenComparing(scored -> scored.item().getName()))
+                .toList();
+    }
+
+    private List<AiRecommendationItemView> recommend(RetrievalContext retrieval) {
+        String loweredPrompt = retrieval.prompt().toLowerCase(Locale.ROOT);
+        WeatherSignal weatherSignal = retrieval.weather().signal();
+        return rankCandidates(retrieval).stream()
                 .limit(TOP_K_RECOMMENDATIONS)
-                .map(item -> {
-                    Restaurant restaurant = activeRestaurants.get(item.getRestaurantId());
-                    BigDecimal distanceKm = distanceByRestaurant.get(item.getRestaurantId());
+                .map(scored -> {
+                    MenuItem item = scored.item();
+                    Restaurant restaurant = retrieval.activeRestaurants().get(item.getRestaurantId());
+                    BigDecimal distanceKm = retrieval.distanceByRestaurant().get(item.getRestaurantId());
                     return new AiRecommendationItemView(
                             item.getId(),
                             item.getName(),
@@ -304,7 +340,7 @@ public class AiRecommendationService implements AiRecommendationUseCase {
                             item.getPrice(),
                             distanceKm,
                             restaurant.getAvgRating(),
-                            reason(item, loweredPrompt, distanceKm, restaurant.getAvgRating(), weatherSignal, intent)
+                            reason(item, loweredPrompt, distanceKm, restaurant.getAvgRating(), weatherSignal, retrieval.intent())
                     );
                 })
                 .toList();
@@ -1073,5 +1109,21 @@ public class AiRecommendationService implements AiRecommendationUseCase {
                     || maxPrice != null
                     || minRestaurantRating != null;
         }
+    }
+
+    private record ScoredMenuItem(MenuItem item, int score) {
+    }
+
+    private record RetrievalContext(String prompt,
+                                    List<String> tokens,
+                                    RecommendationIntent intent,
+                                    Map<UUID, Restaurant> activeRestaurants,
+                                    Map<UUID, MenuItem> activeMenuItemsById,
+                                    WeatherContext weather,
+                                    BigDecimal maxShippingDistanceKm,
+                                    boolean locationProvided,
+                                    Map<UUID, Double> vectorSimilarityByMenuItem,
+                                    Map<UUID, BigDecimal> distanceByRestaurant,
+                                    List<MenuItem> candidateItems) {
     }
 }
