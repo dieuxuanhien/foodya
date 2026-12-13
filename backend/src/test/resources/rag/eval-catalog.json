@@ -1,0 +1,229 @@
+{
+  "_comment": "Seeded catalog for the RAG evaluation harness. Every item referenced by golden-set.json must exist here with the exact same name. Descriptions deliberately carry spice/diet/allergen words so the shipped deterministic scorer has the same signals it reads in production.",
+  "restaurants": [
+    {
+      "key": "pho-saigon",
+      "name": "Phở Sài Gòn",
+      "cuisineType": "Vietnamese",
+      "avgRating": 4.6,
+      "open": true,
+      "latitude": 10.7700,
+      "longitude": 106.7000,
+      "items": [
+        { "name": "Phở Bò Tái", "description": "Phở bò tái nạm gầu, nước dùng hầm xương 12 tiếng, không cay.", "price": 65000, "available": true },
+        { "name": "Phở Bò Chín", "description": "Phở bò chín, nước dùng trong, không cay.", "price": 62000, "available": true },
+        { "name": "Phở Gà", "description": "Phở gà ta, nước dùng trong, không cay.", "price": 60000, "available": true },
+        { "name": "Bún Bò Huế", "description": "Bún bò Huế cay nồng, nước dùng sả ớt.", "price": 70000, "available": true },
+        { "name": "Cơm Tấm Sườn", "description": "Cơm tấm sườn nướng, không cay.", "price": 55000, "available": true },
+        { "name": "Gỏi Cuốn", "description": "Gỏi cuốn tôm thịt, rau sống, không cay.", "price": 35000, "available": true }
+      ]
+    },
+    {
+      "key": "banh-mi-co-ba",
+      "name": "Bánh Mì Cô Ba",
+      "cuisineType": "Vietnamese",
+      "avgRating": 4.4,
+      "open": true,
+      "latitude": 10.7702,
+      "longitude": 106.7003,
+      "items": [
+        { "name": "Bánh Mì Thịt Nướng", "description": "Bánh mì thịt nướng, rau thơm, không cay.", "price": 30000, "available": true },
+        { "name": "Bánh Mì Gà", "description": "Bánh mì gà xé, không cay.", "price": 28000, "available": true },
+        { "name": "Bánh Mì Chay", "description": "Bánh mì chay đậu hũ, rau củ, không cay.", "price": 25000, "available": true },
+        { "name": "Bánh Mì Trứng", "description": "Bánh mì trứng ốp la, không cay.", "price": 22000, "available": true }
+      ]
+    },
+    {
+      "key": "sushi-sakura",
+      "name": "Sushi Sakura",
+      "cuisineType": "Japanese",
+      "avgRating": 4.7,
+      "open": true,
+      "latitude": 10.7705,
+      "longitude": 106.7006,
+      "items": [
+        { "name": "Sushi Cá Hồi", "description": "Sushi cá hồi tươi, không cay.", "price": 120000, "available": true },
+        { "name": "Sushi Cuộn California", "description": "Sushi cuộn California, không cay.", "price": 95000, "available": true },
+        { "name": "Sashimi Cá Ngừ", "description": "Sashimi cá ngừ đại dương, không cay.", "price": 180000, "available": true },
+        { "name": "Ramen Tonkotsu", "description": "Ramen tonkotsu nước dùng xương heo nóng, không cay.", "price": 110000, "available": true },
+        { "name": "Cơm Lươn Nhật", "description": "Cơm lươn Nhật sốt teriyaki, không cay.", "price": 145000, "available": true }
+      ]
+    },
+    {
+      "key": "korean-bbq-seoul",
+      "name": "Korean BBQ Seoul",
+      "cuisineType": "Korean",
+      "avgRating": 4.5,
+      "open": true,
+      "latitude": 10.7708,
+      "longitude": 106.7009,
+      "items": [
+        { "name": "Thịt Nướng Ba Chỉ", "description": "Thịt nướng ba chỉ Hàn Quốc, không cay.", "price": 150000, "available": true },
+        { "name": "Kimchi Jjigae", "description": "Canh kimchi cay nóng, nước dùng đậm.", "price": 90000, "available": true },
+        { "name": "Bibimbap", "description": "Cơm trộn rau củ Hàn Quốc, không cay.", "price": 85000, "available": true },
+        { "name": "Mì Cay Hàn Quốc", "description": "Mì cay Hàn Quốc cấp độ 3, rất cay.", "price": 75000, "available": true },
+        { "name": "Gà Rán Hàn Quốc", "description": "Gà rán Hàn Quốc sốt cay.", "price": 120000, "available": true }
+      ]
+    },
+    {
+      "key": "pizza-roma",
+      "name": "Pizza Roma",
+      "cuisineType": "Italian",
+      "avgRating": 4.3,
+      "open": true,
+      "latitude": 10.7711,
+      "longitude": 106.7012,
+      "items": [
+        { "name": "Pizza Margherita", "description": "Pizza Margherita phô mai, cà chua, chay, không cay.", "price": 120000, "available": true },
+        { "name": "Pizza Hải Sản", "description": "Pizza hải sản tôm mực, không cay.", "price": 165000, "available": true },
+        { "name": "Pasta Carbonara", "description": "Pasta carbonara sốt kem trứng, không cay.", "price": 135000, "available": true },
+        { "name": "Pasta Sốt Cà Chua", "description": "Pasta sốt cà chua chay, không cay.", "price": 110000, "available": true },
+        { "name": "Risotto Nấm", "description": "Risotto nấm chay, không cay.", "price": 125000, "available": true }
+      ]
+    },
+    {
+      "key": "dim-sum-hong-kong",
+      "name": "Dim Sum Hồng Kông",
+      "cuisineType": "Chinese",
+      "avgRating": 4.2,
+      "open": true,
+      "latitude": 10.7714,
+      "longitude": 106.7015,
+      "items": [
+        { "name": "Há Cảo", "description": "Há cảo tôm hấp, không cay.", "price": 45000, "available": true },
+        { "name": "Siu Mai", "description": "Siu mai thịt heo hấp, không cay.", "price": 48000, "available": true },
+        { "name": "Bánh Bao Nhân Thịt", "description": "Bánh bao nhân thịt hấp, không cay.", "price": 35000, "available": true },
+        { "name": "Mì Xào Hải Sản", "description": "Mì xào hải sản tôm mực, không cay.", "price": 95000, "available": true },
+        { "name": "Vịt Quay Bắc Kinh", "description": "Vịt quay Bắc Kinh da giòn, không cay.", "price": 220000, "available": true }
+      ]
+    },
+    {
+      "key": "thai-orchid",
+      "name": "Thai Orchid",
+      "cuisineType": "Thai",
+      "avgRating": 4.4,
+      "open": true,
+      "latitude": 10.7717,
+      "longitude": 106.7018,
+      "items": [
+        { "name": "Pad Thái Tôm", "description": "Pad Thái tôm, đậu phộng rang, không cay.", "price": 95000, "available": true },
+        { "name": "Tom Yum Hải Sản", "description": "Tom yum hải sản cay nóng, tôm mực.", "price": 110000, "available": true },
+        { "name": "Cà Ri Xanh Gà", "description": "Cà ri xanh gà Thái, nước cốt dừa, đậu phộng, cay.", "price": 98000, "available": true },
+        { "name": "Xôi Xoài", "description": "Xôi xoài Thái Lan, chay, không cay.", "price": 55000, "available": true },
+        { "name": "Gỏi Đu Đủ", "description": "Gỏi đu đủ Thái, đậu phộng, cay.", "price": 45000, "available": true }
+      ]
+    },
+    {
+      "key": "an-do-curry-house",
+      "name": "Ấn Độ Curry House",
+      "cuisineType": "Indian",
+      "avgRating": 4.1,
+      "open": true,
+      "latitude": 10.7720,
+      "longitude": 106.7021,
+      "items": [
+        { "name": "Cà Ri Gà", "description": "Cà ri gà Ấn Độ, cay nhẹ.", "price": 95000, "available": true },
+        { "name": "Cà Ri Chay", "description": "Cà ri chay rau củ, không cay.", "price": 75000, "available": true },
+        { "name": "Cơm Biryani", "description": "Cơm biryani Ấn Độ, không cay.", "price": 105000, "available": true },
+        { "name": "Bánh Naan", "description": "Bánh naan chay, không cay.", "price": 25000, "available": true },
+        { "name": "Samosa", "description": "Samosa chay nhân khoai tây, không cay.", "price": 35000, "available": true }
+      ]
+    },
+    {
+      "key": "com-chay-an-lac",
+      "name": "Cơm Chay An Lạc",
+      "cuisineType": "Vegetarian",
+      "avgRating": 4.6,
+      "open": true,
+      "latitude": 10.7723,
+      "longitude": 106.7024,
+      "items": [
+        { "name": "Cơm Chay Thập Cẩm", "description": "Cơm chay thập cẩm rau củ, chay, không cay.", "price": 45000, "available": true },
+        { "name": "Canh Chua Chay", "description": "Canh chua chay rau củ, chay, không cay.", "price": 35000, "available": true },
+        { "name": "Đậu Hũ Sốt Cà", "description": "Đậu hũ sốt cà chua, chay, không cay.", "price": 40000, "available": true },
+        { "name": "Bún Chay Huế", "description": "Bún chay Huế cay nhẹ, chay.", "price": 42000, "available": true },
+        { "name": "Gỏi Cuốn Chay", "description": "Gỏi cuốn chay đậu phộng, chay, không cay.", "price": 30000, "available": true }
+      ]
+    },
+    {
+      "key": "burger-town",
+      "name": "Burger Town",
+      "cuisineType": "Fast Food",
+      "avgRating": 4.0,
+      "open": true,
+      "latitude": 10.7726,
+      "longitude": 106.7027,
+      "items": [
+        { "name": "Burger Bò Phô Mai", "description": "Burger bò phô mai, không cay.", "price": 85000, "available": true },
+        { "name": "Gà Rán Giòn", "description": "Gà rán giòn, không cay.", "price": 75000, "available": true },
+        { "name": "Khoai Tây Chiên", "description": "Khoai tây chiên giòn, chay, không cay.", "price": 35000, "available": true },
+        { "name": "Burger Chay", "description": "Burger chay đậu hũ, chay, không cay.", "price": 65000, "available": true },
+        { "name": "Milkshake Socola", "description": "Milkshake socola, chay, không cay.", "price": 45000, "available": true }
+      ]
+    },
+    {
+      "key": "che-ba-mien",
+      "name": "Chè Ba Miền",
+      "cuisineType": "Dessert",
+      "avgRating": 4.5,
+      "open": true,
+      "latitude": 10.7729,
+      "longitude": 106.7030,
+      "items": [
+        { "name": "Chè Ba Màu", "description": "Chè ba màu mát lạnh, chay, không cay.", "price": 25000, "available": true },
+        { "name": "Chè Thái", "description": "Chè Thái trái cây, đậu phộng, chay, không cay.", "price": 30000, "available": true },
+        { "name": "Bánh Flan", "description": "Bánh flan caramel, chay, không cay.", "price": 20000, "available": true },
+        { "name": "Kem Dừa", "description": "Kem dừa mát lạnh, chay, không cay.", "price": 35000, "available": true },
+        { "name": "Xôi Xoài Dừa", "description": "Xôi xoài dừa, chay, không cay.", "price": 50000, "available": true }
+      ]
+    },
+    {
+      "key": "ca-phe-suong-mai",
+      "name": "Cà Phê Sương Mai",
+      "cuisineType": "Cafe",
+      "avgRating": 4.3,
+      "open": true,
+      "latitude": 10.7732,
+      "longitude": 106.7033,
+      "items": [
+        { "name": "Cà Phê Sữa Đá", "description": "Cà phê sữa đá, chay, không cay.", "price": 25000, "available": true },
+        { "name": "Trà Đào Cam Sả", "description": "Trà đào cam sả mát lạnh, chay, không cay.", "price": 35000, "available": true },
+        { "name": "Sinh Tố Bơ", "description": "Sinh tố bơ mát lạnh, chay, không cay.", "price": 40000, "available": true },
+        { "name": "Nước Ép Cam", "description": "Nước ép cam tươi mát lạnh, chay, không cay.", "price": 30000, "available": true },
+        { "name": "Bạc Xỉu", "description": "Bạc xỉu sữa, chay, không cay.", "price": 28000, "available": false }
+      ]
+    },
+    {
+      "key": "hai-san-bien-xanh",
+      "name": "Hải Sản Biển Xanh",
+      "cuisineType": "Seafood",
+      "avgRating": 4.4,
+      "open": true,
+      "latitude": 10.7735,
+      "longitude": 106.7036,
+      "items": [
+        { "name": "Tôm Hùm Nướng", "description": "Tôm hùm nướng bơ tỏi, không cay.", "price": 450000, "available": true },
+        { "name": "Cua Rang Muối", "description": "Cua rang muối, không cay.", "price": 320000, "available": true },
+        { "name": "Nghêu Hấp Sả", "description": "Nghêu hấp sả, không cay.", "price": 85000, "available": true },
+        { "name": "Cá Hồi Nướng", "description": "Cá hồi nướng, không cay.", "price": 180000, "available": true },
+        { "name": "Mực Xào Chua Cay", "description": "Mực xào chua cay, cay.", "price": 110000, "available": true }
+      ]
+    },
+    {
+      "key": "bun-cha-ha-noi",
+      "name": "Bún Chả Hà Nội",
+      "cuisineType": "Vietnamese",
+      "avgRating": 4.5,
+      "open": true,
+      "latitude": 10.7738,
+      "longitude": 106.7039,
+      "items": [
+        { "name": "Bún Chả", "description": "Bún chả Hà Nội, thịt nướng, không cay.", "price": 55000, "available": true },
+        { "name": "Nem Rán", "description": "Nem rán giòn, không cay.", "price": 40000, "available": true },
+        { "name": "Bún Nem", "description": "Bún nem, không cay.", "price": 60000, "available": true },
+        { "name": "Chả Cá Lã Vọng", "description": "Chả cá Lã Vọng, không cay.", "price": 120000, "available": false },
+        { "name": "Bánh Tôm", "description": "Bánh tôm chiên, không cay.", "price": 45000, "available": true }
+      ]
+    }
+  ]
+}
