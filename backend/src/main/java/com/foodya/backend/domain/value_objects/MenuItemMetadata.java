@@ -40,6 +40,8 @@ public class MenuItemMetadata {
     private List<String> mealTypes = new ArrayList<>();
     private Integer spicyLevel;
     private String servingSize;
+    /** Weather/season labels the dish suits, e.g. {@code rainy}, {@code cold}, {@code hot}. */
+    private List<String> seasonSuitability = new ArrayList<>();
 
     public String getNameVi() {
         return nameVi;
@@ -127,6 +129,14 @@ public class MenuItemMetadata {
 
     public void setServingSize(String servingSize) {
         this.servingSize = servingSize;
+    }
+
+    public List<String> getSeasonSuitability() {
+        return seasonSuitability;
+    }
+
+    public void setSeasonSuitability(List<String> seasonSuitability) {
+        this.seasonSuitability = seasonSuitability == null ? new ArrayList<>() : seasonSuitability;
     }
 
     /**
