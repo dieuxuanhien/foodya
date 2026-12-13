@@ -18,16 +18,26 @@ import com.foodya.backend.application.ports.out.AiChatHistoryPort;
 import com.foodya.backend.application.ports.out.AiGenerationPort;
 import com.foodya.backend.application.ports.out.AiRetrievalPort;
 import com.foodya.backend.application.ports.out.UserAccountPort;
+import com.foodya.backend.application.usecases.ai.AllergenDisclaimer;
 import com.foodya.backend.application.usecases.ai.AiIntentRetrievalService;
+import com.foodya.backend.domain.value_objects.AllergenConstraint;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
  * Thin orchestration facade implementing the customer chat use case. Delegates intent
  * parsing and retrieval to {@link AiIntentRetrievalService}, generation and history
- * persistence to the other AI modules; contains no business rules of its own.
+ * persistence to the other AI modules.
+ *
+ * <p>Allergen handling lives here because it is session state, not a per-turn intent: a stated
+ * allergy is detected, persisted on the chat history, merged into every later turn of the same
+ * session, and every response produced under an active constraint carries the fixed
+ * confirmation disclaimer. The constraint itself is applied as a hard filter in retrieval and
+ * is never relaxed.
  */
 public class AiRecommendationService implements AiRecommendationUseCase, AiRetrievalUseCase {
 
@@ -51,10 +61,12 @@ public class AiRecommendationService implements AiRecommendationUseCase, AiRetri
         userAccountPort.findById(customerUserId)
                 .orElseThrow(() -> new NotFoundException("user not found"));
         String normalizedPrompt = request.prompt().trim();
+        Set<String> excludedAllergens = resolveExcludedAllergens(customerUserId, normalizedPrompt);
         String conversationContext = recentConversationContext(customerUserId);
         RecommendationIntent intent = aiRetrievalPort.parseIntent(normalizedPrompt);
         AiRetrievalResult result = aiRetrievalPort.retrieve(
-                new AiRetrievalQuery(normalizedPrompt, conversationContext, intent, request.lat(), request.lng()));
+                new AiRetrievalQuery(normalizedPrompt, conversationContext, intent,
+                        request.lat(), request.lng(), excludedAllergens));
 
         String responseSummary = aiGenerationPort.generateSummary(new AiGenerationRequest(
                 normalizedPrompt,
@@ -62,7 +74,11 @@ public class AiRecommendationService implements AiRecommendationUseCase, AiRetri
                 result.weatherSummary(),
                 result.recommendations(),
                 intent,
-                result.maxShippingDistanceKm()));
+                result.maxShippingDistanceKm(),
+                excludedAllergens));
+        if (!excludedAllergens.isEmpty()) {
+            responseSummary = AllergenDisclaimer.append(responseSummary, normalizedPrompt);
+        }
 
         AiChatHistoryData history = new AiChatHistoryData();
         history.setUserId(customerUserId);
@@ -71,6 +87,7 @@ public class AiRecommendationService implements AiRecommendationUseCase, AiRetri
         history.setContextLatitude(request.lat());
         history.setContextLongitude(request.lng());
         history.setWeatherH3IndexRes8(result.weatherH3IndexRes8());
+        history.setExcludedAllergens(excludedAllergens);
         AiChatHistoryData saved = aiChatHistoryPort.save(history);
 
         return new AiChatResponseView(
@@ -99,8 +116,11 @@ public class AiRecommendationService implements AiRecommendationUseCase, AiRetri
     public List<AiRetrievalCandidate> retrieve(AiRetrievalRequest request) {
         String prompt = request.prompt() == null ? "" : request.prompt().trim();
         RecommendationIntent intent = aiRetrievalPort.parseIntent(prompt);
+        Set<String> excludedAllergens = new LinkedHashSet<>(AllergenConstraint.detect(prompt));
+        excludedAllergens.addAll(AllergenConstraint.detect(request.conversationContext()));
         AiRetrievalResult result = aiRetrievalPort.retrieve(
-                new AiRetrievalQuery(prompt, request.conversationContext(), intent, request.lat(), request.lng()));
+                new AiRetrievalQuery(prompt, request.conversationContext(), intent,
+                        request.lat(), request.lng(), excludedAllergens));
         List<AiRecommendationItemView> recommendations = result.recommendations();
         List<AiRetrievalCandidate> candidates = new ArrayList<>(recommendations.size());
         for (int i = 0; i < recommendations.size(); i++) {
@@ -109,6 +129,27 @@ public class AiRecommendationService implements AiRecommendationUseCase, AiRetri
                     recommendations.size() - i));
         }
         return candidates;
+    }
+
+    /**
+     * The allergen constraint active for this turn: the one persisted by the most recent turn
+     * of this chat session, merged with any allergy stated now. Once stated, an allergy is
+     * never dropped for the remainder of the session.
+     */
+    private Set<String> resolveExcludedAllergens(UUID customerUserId, String prompt) {
+        Set<String> constraints = new LinkedHashSet<>(persistedAllergenConstraints(customerUserId));
+        constraints.addAll(AllergenConstraint.detect(prompt));
+        return Set.copyOf(constraints);
+    }
+
+    private Set<String> persistedAllergenConstraints(UUID customerUserId) {
+        List<AiChatHistoryData> recent =
+                aiChatHistoryPort.findByUserIdOrderByCreatedAtDesc(customerUserId);
+        if (recent == null || recent.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> persisted = recent.get(0).getExcludedAllergens();
+        return persisted == null ? Set.of() : persisted;
     }
 
     private String recentConversationContext(UUID customerUserId) {

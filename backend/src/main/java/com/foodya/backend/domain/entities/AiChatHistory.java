@@ -20,9 +20,23 @@ public class AiChatHistory {
 
     private String weatherH3IndexRes8;
 
+    /**
+     * Comma-separated canonical allergen labels active for this turn. A stated allergy is
+     * carried forward to later turns of the same chat session.
+     */
+    private String excludedAllergens;
+
     private OffsetDateTime createdAt;
 
     private OffsetDateTime updatedAt;
+
+    public String getExcludedAllergens() {
+        return excludedAllergens;
+    }
+
+    public void setExcludedAllergens(String excludedAllergens) {
+        this.excludedAllergens = excludedAllergens;
+    }
 
     public void onCreate() {
         if (id == null) {

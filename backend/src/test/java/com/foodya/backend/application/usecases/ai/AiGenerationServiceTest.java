@@ -101,6 +101,58 @@ class AiGenerationServiceTest {
                 .endsWith("Return plain text only, concise summary, internal catalog only.");
     }
 
+    @Test
+    void systemInstructionAlwaysForbidsAssertingAllergySafety() {
+        when(aiDraftPort.generateRecommendationDraft(anyString())).thenReturn("ok");
+        AiGenerationRequest request = request(intent(false),
+                List.of(recommendation("Pho Bo", "Pho Chef", "2.00")));
+
+        service.generateSummary(request);
+
+        ArgumentCaptor<String> promptCaptor = ArgumentCaptor.forClass(String.class);
+        verify(aiDraftPort).generateRecommendationDraft(promptCaptor.capture());
+        String composedPrompt = promptCaptor.getValue();
+        assertThat(composedPrompt)
+                .contains("Never claim or imply that a dish is safe for any allergy")
+                .contains("You may only restate the allergen data");
+    }
+
+    @Test
+    void allergenConstraintIsDeclaredToTheModelWithTheExcludedLabels() {
+        when(aiDraftPort.generateRecommendationDraft(anyString())).thenReturn("ok");
+        AiRecommendationItemView item = new AiRecommendationItemView(
+                UUID.randomUUID(), "Pho Bo", UUID.randomUUID(), "Pho Chef",
+                new BigDecimal("65000"), new BigDecimal("2.00"), new BigDecimal("4.50"),
+                "nearby", List.of("gluten"));
+        AiGenerationRequest request = new AiGenerationRequest(
+                "di ung dau phong", "none", "not available", List.of(item), intent(false),
+                new BigDecimal("15"), Set.of("peanut", "peanuts"));
+
+        service.generateSummary(request);
+
+        ArgumentCaptor<String> promptCaptor = ArgumentCaptor.forClass(String.class);
+        verify(aiDraftPort).generateRecommendationDraft(promptCaptor.capture());
+        String composedPrompt = promptCaptor.getValue();
+        assertThat(composedPrompt)
+                .contains("Allergen constraint (hard filter, active)")
+                .contains("peanut")
+                .contains("peanuts")
+                .contains("allergens=[gluten]");
+    }
+
+    @Test
+    void itemsWithoutAllergenDataAreShownToTheModelAsUnknownNotSafe() {
+        when(aiDraftPort.generateRecommendationDraft(anyString())).thenReturn("ok");
+        AiGenerationRequest request = request(intent(false),
+                List.of(recommendation("Mystery Dish", "Pho Chef", "2.00")));
+
+        service.generateSummary(request);
+
+        ArgumentCaptor<String> promptCaptor = ArgumentCaptor.forClass(String.class);
+        verify(aiDraftPort).generateRecommendationDraft(promptCaptor.capture());
+        assertThat(promptCaptor.getValue()).contains("allergens=[unknown]");
+    }
+
     private AiGenerationRequest request(RecommendationIntent intent, List<AiRecommendationItemView> recommendations) {
         return new AiGenerationRequest("pho for lunch", "none", "not available", recommendations, intent,
                 new BigDecimal("15"));

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -136,11 +137,15 @@ public class MenuItemMetadata {
         if (constraints == null || constraints.isEmpty()) {
             return false;
         }
-        if (allergens.isEmpty() || allergens.contains(UNKNOWN_ALLERGEN)) {
+        if (allergens.isEmpty()) {
             return true;
         }
         for (String allergen : allergens) {
-            if (constraints.contains(allergen.toLowerCase())) {
+            if (allergen == null) {
+                continue;
+            }
+            String normalized = allergen.toLowerCase(Locale.ROOT);
+            if (UNKNOWN_ALLERGEN.equals(normalized) || constraints.contains(normalized)) {
                 return true;
             }
         }

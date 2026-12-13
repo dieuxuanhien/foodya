@@ -10,6 +10,7 @@ import com.foodya.backend.domain.entities.MenuCategory;
 import com.foodya.backend.domain.entities.MenuItem;
 import com.foodya.backend.domain.entities.Restaurant;
 import com.foodya.backend.domain.entities.UserAccount;
+import com.foodya.backend.domain.value_objects.MenuItemMetadata;
 import com.foodya.backend.infrastructure.repository.AiChatHistoryRepository;
 import com.foodya.backend.infrastructure.repository.CartItemRepository;
 import com.foodya.backend.infrastructure.repository.CartRepository;
@@ -297,6 +298,123 @@ class CustomerAiChatIntegrationTests {
                                         .value(Objects.requireNonNull(org.hamcrest.Matchers.not(org.hamcrest.Matchers.hasItem("Low Rated Eatery")))));
                         }
 
+    private static final String DISCLAIMER_VI =
+            "Thông tin dị ứng chỉ mang tính tham khảo — vui lòng xác nhận với nhà hàng.";
+
+    @Test
+    void peanutAllergyQueryNeverReturnsItemsListingPeanutsOrUnknown() throws Exception {
+        UserAccount customer = seedUser("ai-customer-peanut", UserRole.CUSTOMER);
+        UserAccount merchant = seedUser("ai-merchant-peanut", UserRole.MERCHANT);
+        Restaurant restaurant = seedRestaurant(merchant, "Peanut Safe Kitchen");
+        MenuCategory category = seedCategory(restaurant, "Main", 1);
+
+        seedMenuItem(restaurant, category, "Pho Bo", new BigDecimal("65000"), true,
+                metadataWithAllergens("gluten"));
+        seedMenuItem(restaurant, category, "Goi Du Du", new BigDecimal("45000"), true,
+                metadataWithAllergens("peanut"));
+        seedMenuItem(restaurant, category, "Banh Dau Phong", new BigDecimal("40000"), true,
+                metadataWithAllergens("peanut", "gluten"));
+        seedMenuItem(restaurant, category, "House Special", new BigDecimal("50000"), true,
+                metadataWithAllergens("unknown"));
+        seedMenuItem(restaurant, category, "Mystery Dish", new BigDecimal("30000"), true,
+                metadataWithAllergens());
+        seedMenuItem(restaurant, category, "Steamed Rice", new BigDecimal("20000"), true,
+                metadataWithAllergens("gluten"));
+
+        String token = tokenService.issueAccessToken(customer, UUID.randomUUID().toString());
+
+        mockMvc.perform(post("/api/v1/customer/ai/chats")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(Objects.requireNonNull(MediaType.APPLICATION_JSON))
+                        .content("""
+                                {
+                                  "prompt":"toi di ung dau phong, goi y mon nao",
+                                  "lat":10.77,
+                                  "lng":106.70
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.recommendations[*].menuItemName")
+                        .value(org.hamcrest.Matchers.not(org.hamcrest.Matchers.anyOf(
+                                org.hamcrest.Matchers.hasItem("Goi Du Du"),
+                                org.hamcrest.Matchers.hasItem("Banh Dau Phong"),
+                                org.hamcrest.Matchers.hasItem("House Special"),
+                                org.hamcrest.Matchers.hasItem("Mystery Dish")))))
+                .andExpect(jsonPath("$.data.recommendations[*].menuItemName")
+                        .value(org.hamcrest.Matchers.hasItem("Steamed Rice")))
+                .andExpect(jsonPath("$.data.responseSummary")
+                        .value(org.hamcrest.Matchers.containsString(DISCLAIMER_VI)));
+    }
+
+    @Test
+    void aStatedAllergyPersistsForSubsequentTurnsOfTheChatSession() throws Exception {
+        UserAccount customer = seedUser("ai-customer-peanut-2", UserRole.CUSTOMER);
+        UserAccount merchant = seedUser("ai-merchant-peanut-2", UserRole.MERCHANT);
+        Restaurant restaurant = seedRestaurant(merchant, "Peanut Session Kitchen");
+        MenuCategory category = seedCategory(restaurant, "Main", 1);
+
+        seedMenuItem(restaurant, category, "Goi Du Du", new BigDecimal("45000"), true,
+                metadataWithAllergens("peanut"));
+        seedMenuItem(restaurant, category, "Pho Ga", new BigDecimal("62000"), true,
+                metadataWithAllergens("gluten"));
+
+        String token = tokenService.issueAccessToken(customer, UUID.randomUUID().toString());
+
+        // First turn states the allergy.
+        mockMvc.perform(post("/api/v1/customer/ai/chats")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(Objects.requireNonNull(MediaType.APPLICATION_JSON))
+                        .content("{\"prompt\":\"toi di ung dau phong\"}"))
+                .andExpect(status().isOk());
+
+        // Follow-up turn must not reintroduce the peanut item.
+        mockMvc.perform(post("/api/v1/customer/ai/chats")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(Objects.requireNonNull(MediaType.APPLICATION_JSON))
+                        .content("{\"prompt\":\"con mon nao khong\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.recommendations[*].menuItemName")
+                        .value(org.hamcrest.Matchers.everyItem(
+                                org.hamcrest.Matchers.not(org.hamcrest.Matchers.equalTo("Goi Du Du")))))
+                .andExpect(jsonPath("$.data.responseSummary")
+                        .value(org.hamcrest.Matchers.containsString(DISCLAIMER_VI)));
+    }
+
+    private MenuItemMetadata metadataWithAllergens(String... allergens) {
+        MenuItemMetadata metadata = new MenuItemMetadata();
+        metadata.setAllergens(java.util.List.of(allergens));
+        return metadata;
+    }
+
+    private MenuItem seedMenuItem(Restaurant restaurant,
+                                  MenuCategory category,
+                                  String name,
+                                  BigDecimal price,
+                                  boolean available) {
+        return seedMenuItem(restaurant, category, name, price, available, null);
+    }
+
+    private MenuItem seedMenuItem(Restaurant restaurant,
+                                  MenuCategory category,
+                                  String name,
+                                  BigDecimal price,
+                                  boolean available,
+                                  MenuItemMetadata metadata) {
+        MenuItem item = new MenuItem();
+        item.setRestaurantId(restaurant.getId());
+        item.setCategoryId(category.getId());
+        item.setName(name);
+        item.setDescription(name + " description");
+        item.setPrice(price);
+        item.setActive(true);
+        item.setAvailable(available);
+        item.setMetadata(metadata);
+        var persistenceModel = menuItemMapper.toPersistence(item);
+        @SuppressWarnings("null")
+        var saved = menuItemRepository.save(persistenceModel);
+        return menuItemMapper.toDomain(saved);
+    }
+
     private UserAccount seedUser(String stem, UserRole role) {
         com.foodya.backend.infrastructure.persistence.models.UserAccountPersistenceModel user = new com.foodya.backend.infrastructure.persistence.models.UserAccountPersistenceModel();
         user.setUsername(stem);
@@ -338,24 +456,5 @@ class CustomerAiChatIntegrationTests {
         @SuppressWarnings("null")
         var saved = menuCategoryRepository.save(persistenceModel);
         return menuCategoryMapper.toDomain(saved);
-    }
-
-    private MenuItem seedMenuItem(Restaurant restaurant,
-                                  MenuCategory category,
-                                  String name,
-                                  BigDecimal price,
-                                  boolean available) {
-        MenuItem item = new MenuItem();
-        item.setRestaurantId(restaurant.getId());
-        item.setCategoryId(category.getId());
-        item.setName(name);
-        item.setDescription(name + " description");
-        item.setPrice(price);
-        item.setActive(true);
-        item.setAvailable(available);
-        var persistenceModel = menuItemMapper.toPersistence(item);
-        @SuppressWarnings("null")
-        var saved = menuItemRepository.save(persistenceModel);
-        return menuItemMapper.toDomain(saved);
     }
 }

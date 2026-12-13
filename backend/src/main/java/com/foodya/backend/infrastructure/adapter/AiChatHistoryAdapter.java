@@ -3,6 +3,7 @@ package com.foodya.backend.infrastructure.adapter;
 import com.foodya.backend.application.dto.AiChatHistoryData;
 import com.foodya.backend.application.ports.out.AiChatHistoryPort;
 import com.foodya.backend.domain.entities.AiChatHistory;
+import com.foodya.backend.domain.value_objects.AllergenConstraint;
 import com.foodya.backend.infrastructure.mapper.AiChatHistoryMapper;
 import com.foodya.backend.infrastructure.repository.AiChatHistoryRepository;
 import org.springframework.stereotype.Component;
@@ -52,6 +53,7 @@ public class AiChatHistoryAdapter implements AiChatHistoryPort {
         entity.setContextLatitude(model.getContextLatitude());
         entity.setContextLongitude(model.getContextLongitude());
         entity.setWeatherH3IndexRes8(model.getWeatherH3IndexRes8());
+        entity.setExcludedAllergens(AllergenConstraint.serialize(model.getExcludedAllergens()));
         return entity;
     }
 
@@ -64,6 +66,7 @@ public class AiChatHistoryAdapter implements AiChatHistoryPort {
         data.setContextLatitude(entity.getContextLatitude());
         data.setContextLongitude(entity.getContextLongitude());
         data.setWeatherH3IndexRes8(entity.getWeatherH3IndexRes8());
+        data.setExcludedAllergens(AllergenConstraint.deserialize(entity.getExcludedAllergens()));
         data.setCreatedAt(entity.getCreatedAt());
         return data;
     }
