@@ -5,6 +5,7 @@ import com.foodya.backend.application.dto.AiCatalogChunkDocument;
 import com.foodya.backend.application.ports.out.AiCatalogIndexPort;
 import com.foodya.backend.application.ports.out.AiCatalogVectorPort;
 import com.foodya.backend.application.ports.out.AiEmbeddingPort;
+import com.foodya.backend.application.ports.out.AiEmbeddingTaskType;
 import com.foodya.backend.domain.entities.MenuItem;
 import com.foodya.backend.domain.entities.Restaurant;
 import com.foodya.backend.domain.value_objects.MenuItemMetadata;
@@ -66,7 +67,8 @@ public class AiCatalogIndexService implements AiCatalogIndexPort {
             if (contentHash.equals(existingHashes.get(item.getId()))) {
                 continue;
             }
-            List<Double> embedding = aiEmbeddingPort.embedText(chunkText);
+            // Index text is a document, not a query: embed it with RETRIEVAL_DOCUMENT.
+            List<Double> embedding = aiEmbeddingPort.embedText(chunkText, AiEmbeddingTaskType.DOCUMENT);
             if (embedding.isEmpty()) {
                 continue;
             }

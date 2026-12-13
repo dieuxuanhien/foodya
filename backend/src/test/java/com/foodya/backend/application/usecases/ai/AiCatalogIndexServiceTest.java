@@ -3,6 +3,7 @@ package com.foodya.backend.application.usecases.ai;
 import com.foodya.backend.application.dto.AiCatalogChunkDocument;
 import com.foodya.backend.application.ports.out.AiCatalogVectorPort;
 import com.foodya.backend.application.ports.out.AiEmbeddingPort;
+import com.foodya.backend.application.ports.out.AiEmbeddingTaskType;
 import com.foodya.backend.domain.entities.MenuItem;
 import com.foodya.backend.domain.entities.Restaurant;
 import com.foodya.backend.domain.value_objects.MenuItemMetadata;
@@ -16,8 +17,10 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -40,7 +43,7 @@ class AiCatalogIndexServiceTest {
         aiEmbeddingPort = mock(AiEmbeddingPort.class);
         aiCatalogVectorPort = mock(AiCatalogVectorPort.class);
         service = new AiCatalogIndexService(aiEmbeddingPort, aiCatalogVectorPort);
-        when(aiEmbeddingPort.embedText(anyString())).thenReturn(List.of(0.1, 0.2));
+        when(aiEmbeddingPort.embedText(anyString(), any())).thenReturn(List.of(0.1, 0.2));
     }
 
     @Test
@@ -108,7 +111,7 @@ class AiCatalogIndexServiceTest {
         service.ensureSnapshot(Map.of(restaurant.getId(), restaurant), Map.of(item.getId(), item));
         service.ensureSnapshot(Map.of(restaurant.getId(), restaurant), Map.of(item.getId(), item));
 
-        verify(aiEmbeddingPort, times(1)).embedText(anyString());
+        verify(aiEmbeddingPort, times(1)).embedText(anyString(), eq(AiEmbeddingTaskType.DOCUMENT));
         verify(aiCatalogVectorPort, times(1)).upsertChunks(anyList());
     }
 
@@ -125,7 +128,7 @@ class AiCatalogIndexServiceTest {
         service.ensureSnapshot(Map.of(restaurant.getId(), restaurant), Map.of(item.getId(), item));
         service.ensureSnapshot(Map.of(restaurant.getId(), restaurant), Map.of(item.getId(), item));
 
-        verify(aiEmbeddingPort, times(1)).embedText(anyString());
+        verify(aiEmbeddingPort, times(1)).embedText(anyString(), eq(AiEmbeddingTaskType.DOCUMENT));
         verify(aiCatalogVectorPort, times(1)).upsertChunks(anyList());
     }
 
@@ -141,7 +144,7 @@ class AiCatalogIndexServiceTest {
         service.ensureSnapshot(Map.of(restaurant.getId(), restaurant),
                 Map.of(first.getId(), first, second.getId(), second));
 
-        verify(aiEmbeddingPort, times(3)).embedText(anyString());
+        verify(aiEmbeddingPort, times(3)).embedText(anyString(), eq(AiEmbeddingTaskType.DOCUMENT));
         verify(aiCatalogVectorPort, times(2)).upsertChunks(anyList());
     }
 
@@ -153,7 +156,7 @@ class AiCatalogIndexServiceTest {
 
         service.ensureSnapshot(Map.of(), Map.of(item.getId(), item));
 
-        verify(aiEmbeddingPort, never()).embedText(anyString());
+        verify(aiEmbeddingPort, never()).embedText(anyString(), eq(AiEmbeddingTaskType.DOCUMENT));
         verify(aiCatalogVectorPort, never()).upsertChunks(anyList());
     }
 

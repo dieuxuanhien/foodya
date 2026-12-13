@@ -1,5 +1,6 @@
 package com.foodya.backend.infrastructure.integration;
 
+import com.foodya.backend.application.ports.out.AiEmbeddingTaskType;
 import com.foodya.backend.infrastructure.config.ApiSecretsProvider;
 import com.foodya.backend.application.constants.IntegrationKeyCatalog;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -48,14 +49,13 @@ public class GoogleAiStudioClient {
                 .body(String.class);
     }
 
-        public List<Double> embedText(String text) {
+        public List<Double> embedText(String text, AiEmbeddingTaskType taskType) {
                 String apiKey = apiSecretsProvider.get(IntegrationKeyCatalog.GOOGLE_AI_STUDIO_API_KEY)
                                 .orElseThrow(() -> new IllegalStateException("Missing Google AI Studio API key"));
 
-                Map<String, Object> payload = Map.of(
-                                "model", "models/" + EMBEDDING_MODEL,
-                                "content", Map.of("parts", new Object[]{Map.of("text", text)})
-                );
+                // Gemini embedContent: the field is `taskType`; allowed retrieval values are
+                // RETRIEVAL_QUERY (the search text) and RETRIEVAL_DOCUMENT (the indexed text).
+                Map<String, Object> payload = buildEmbeddingPayload(text, taskType);
 
                 String raw = restClient.post()
                                 .uri(uriBuilder -> uriBuilder
@@ -83,5 +83,23 @@ public class GoogleAiStudioClient {
                 } catch (Exception ex) {
                         return List.of();
                 }
+        }
+
+        static Map<String, Object> buildEmbeddingPayload(String text, AiEmbeddingTaskType taskType) {
+                return Map.of(
+                                "model", "models/" + EMBEDDING_MODEL,
+                                "content", Map.of("parts", new Object[]{Map.of("text", text)}),
+                                "taskType", toProviderTaskType(taskType)
+                );
+        }
+
+        static String toProviderTaskType(AiEmbeddingTaskType taskType) {
+                if (taskType == null) {
+                        return "RETRIEVAL_DOCUMENT";
+                }
+                return switch (taskType) {
+                        case DOCUMENT -> "RETRIEVAL_DOCUMENT";
+                        case QUERY -> "RETRIEVAL_QUERY";
+                };
         }
 }

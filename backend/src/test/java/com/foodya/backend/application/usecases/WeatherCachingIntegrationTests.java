@@ -117,8 +117,8 @@ class WeatherCachingIntegrationTests {
 
         given(aiCatalogVectorPort.isReady()).willReturn(false);
         given(aiCatalogVectorPort.countChunks()).willReturn(0L);
-        given(aiCatalogVectorPort.searchByEmbedding(anyList(), anyInt())).willReturn(List.of());
-        given(aiEmbeddingPort.embedText(anyString())).willReturn(List.of());
+        given(aiCatalogVectorPort.search(any())).willReturn(List.of());
+        given(aiEmbeddingPort.embedText(anyString(), any())).willReturn(List.of());
 
         given(geoPort.haversineKm(anyDouble(), anyDouble(), anyDouble(), anyDouble()))
                 .willReturn(new BigDecimal("1.200"));
