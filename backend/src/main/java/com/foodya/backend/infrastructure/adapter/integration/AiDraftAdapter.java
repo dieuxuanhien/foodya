@@ -64,6 +64,14 @@ public class AiDraftAdapter implements AiDraftPort {
             if (candidate.restaurantRating() != null) {
                 row.put("rating", candidate.restaurantRating());
             }
+            // Allergens are a positive list of what the dish contains. An absent or empty list
+            // is sent as the explicit "unknown" marker so the model cannot read it as safe.
+            ArrayNode allergens = row.putArray("allergens");
+            if (candidate.allergens() == null || candidate.allergens().isEmpty()) {
+                allergens.add("unknown");
+            } else {
+                candidate.allergens().forEach(allergens::add);
+            }
         }
         return root.toString();
     }

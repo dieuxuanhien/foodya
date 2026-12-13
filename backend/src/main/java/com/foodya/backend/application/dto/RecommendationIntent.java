@@ -3,6 +3,12 @@ package com.foodya.backend.application.dto;
 import java.math.BigDecimal;
 import java.util.Set;
 
+/**
+ * The parsed intent of a customer turn. Hard constraints (spiciness, budget, rating) narrow
+ * the candidate set deterministically and are relaxed by the empty-result ladder when nothing
+ * matches. Allergen constraints are NOT carried here: they are a safety filter, never a
+ * ranking signal, and travel separately so no relaxation path can ever touch them.
+ */
 public record RecommendationIntent(
         boolean nearbyRestaurantQuery,
         boolean preferSpicy,

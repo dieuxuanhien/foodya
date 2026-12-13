@@ -36,6 +36,9 @@ public class AiChatHistoryPersistenceModel {
     @Column(name = "weather_h3_index_res8", length = 32)
     private String weatherH3IndexRes8;
 
+    @Column(name = "excluded_allergens", columnDefinition = "text")
+    private String excludedAllergens;
+
     @Column(name = "retrieval_trace", columnDefinition = "text")
     private String retrievalTraceJson;
 
@@ -114,6 +117,14 @@ public class AiChatHistoryPersistenceModel {
 
     public void setWeatherH3IndexRes8(String weatherH3IndexRes8) {
         this.weatherH3IndexRes8 = weatherH3IndexRes8;
+    }
+
+    public String getExcludedAllergens() {
+        return excludedAllergens;
+    }
+
+    public void setExcludedAllergens(String excludedAllergens) {
+        this.excludedAllergens = excludedAllergens;
     }
 
     public String getRetrievalTraceJson() {

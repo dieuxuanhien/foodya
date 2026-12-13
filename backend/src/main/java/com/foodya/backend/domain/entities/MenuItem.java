@@ -157,6 +157,21 @@ public class MenuItem {
     }
 
     /**
+     * True when this item must be excluded for an active allergen constraint.
+     *
+     * <p>Allergens are a positive list of what the dish contains. An item with no metadata,
+     * an empty allergen list, or the explicit {@code unknown} marker cannot be proven safe,
+     * so it is excluded exactly like an item that lists a matching allergen. An absent
+     * constraint excludes nothing.
+     */
+    public boolean hasUnknownOrConflictingAllergens(Set<String> constraints) {
+        if (constraints == null || constraints.isEmpty()) {
+            return false;
+        }
+        return metadata == null || metadata.containsAnyAllergen(constraints);
+    }
+
+    /**
      * Checks if this menu item is orderable by customers.
      * A menu item is orderable if it's active, available, and not soft-deleted.
      *

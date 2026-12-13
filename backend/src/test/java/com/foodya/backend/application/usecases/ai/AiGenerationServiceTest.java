@@ -225,6 +225,47 @@ class AiGenerationServiceTest {
         verifyNoInteractions(aiDraftPort);
     }
 
+    @Test
+    void systemInstructionAlwaysForbidsAssertingAllergySafety() {
+        when(aiDraftPort.generateRecommendationDraft(any(AiDraftRequest.class)))
+                .thenReturn(new AiDraftResult(
+                        List.of(new AiRecommendationDraft(phoBo.menuItemId().toString(), "ok")),
+                        "ok", 0, 0));
+
+        service.generate(request(intent(false), List.of(phoBo)));
+
+        ArgumentCaptor<AiDraftRequest> captor = ArgumentCaptor.forClass(AiDraftRequest.class);
+        verify(aiDraftPort).generateRecommendationDraft(captor.capture());
+        assertThat(captor.getValue().systemInstruction())
+                .contains("Never claim that a dish is safe for an allergy")
+                .contains("Only restate allergen data given in the candidate rows")
+                .contains("never assert safety");
+    }
+
+    @Test
+    void allergenConstraintIsDeclaredToTheModelWithTheExcludedLabels() {
+        AiRecommendationItemView item = recommendation("Phở Bò", "Quán Phở Sài Gòn", "65000", "2.00");
+        AiGenerationRequest request = new AiGenerationRequest(
+                "di ung dau phong", "none", "not available", List.of(item), intent(false),
+                new BigDecimal("15"), Set.of("peanut", "peanuts"));
+        when(aiDraftPort.generateRecommendationDraft(any(AiDraftRequest.class)))
+                .thenReturn(new AiDraftResult(
+                        List.of(new AiRecommendationDraft(item.menuItemId().toString(), "ok")),
+                        "ok", 0, 0));
+
+        service.generate(request);
+
+        ArgumentCaptor<AiDraftRequest> captor = ArgumentCaptor.forClass(AiDraftRequest.class);
+        verify(aiDraftPort).generateRecommendationDraft(captor.capture());
+        AiDraftRequest sent = captor.getValue();
+        assertThat(sent.systemInstruction())
+                .contains("ACTIVE ALLERGEN CONSTRAINT")
+                .contains("peanut")
+                .contains("peanuts")
+                .contains("Never call any candidate safe");
+        assertThat(sent.candidates()).hasSize(1);
+    }
+
     private AiGenerationRequest request(RecommendationIntent intent, List<AiRecommendationItemView> recommendations) {
         return new AiGenerationRequest("pho for lunch", "none", "not available", recommendations, intent,
                 new BigDecimal("15"));

@@ -126,6 +126,27 @@ class AiCatalogVectorAdapterSearchTest {
     }
 
     @Test
+    void allergenExclusionTreatsUnknownOrEmptyAllergenDataAsUnsafeInSql() {
+        when(jdbcTemplate.queryForObject(anyString(), any(Class.class))).thenReturn(1);
+        when(jdbcTemplate.query(anyString(), any(RowMapper.class), any(Object[].class)))
+                .thenReturn(List.of());
+
+        adapter.search(AiCatalogSearchQuery.active(
+                List.of(0.1), 20, Set.of(), null, null, Set.of(), Set.of("peanut")));
+
+        ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
+        verify(jdbcTemplate).query(sqlCaptor.capture(), any(RowMapper.class), any(Object[].class));
+        String sql = sqlCaptor.getValue().toLowerCase();
+
+        // A positive allergen list is required, a non-empty list is required, and the explicit
+        // 'unknown' marker excludes the item — unknown is never safe.
+        assertThat(sql).contains("jsonb_typeof");
+        assertThat(sql).contains("jsonb_array_length");
+        assertThat(sql).contains("> 0");
+        assertThat(sql).contains("'unknown'");
+    }
+
+    @Test
     void searchSkipsTheQueryWhenTheEmbeddingIsMissing() {
         assertThat(adapter.search(AiCatalogSearchQuery.active(
                 List.of(), 20, Set.of(), null, null, Set.of(), Set.of()))).isEmpty();

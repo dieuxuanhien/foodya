@@ -1,5 +1,7 @@
 package com.foodya.backend.application.usecases.ai;
 
+import java.util.Set;
+
 /**
  * The system instruction sent with every generation request. It is a separate provider field,
  * not part of the user content, and states the grounding contract the validator enforces on the
@@ -15,7 +17,9 @@ public final class AiGenerationSystemInstruction {
             You MUST NOT invent dishes, prices, restaurants or availability. You MUST NOT name, \
             price or describe any menu item that is not in the candidate list.
             Never claim that a dish is safe for an allergy. Only restate allergen data given in \
-            the candidate rows, and never assert safety.
+            the candidate rows, and never assert safety. If a candidate's allergen data is \
+            unknown or absent, say that the data is unknown and that the customer must confirm \
+            with the restaurant — never treat unknown as safe.
             Output JSON matching the requested schema. Never write prose outside the JSON.
             If no candidate fits the request, return an empty recommendations array and an \
             honest answer stating that nothing matched.
@@ -23,5 +27,22 @@ public final class AiGenerationSystemInstruction {
             """;
 
     private AiGenerationSystemInstruction() {
+    }
+
+    /**
+     * The instruction for a request, augmented with the active allergen constraint when one is
+     * present. Allergens are a hard filter: the model is told which labels were excluded and
+     * must never assert that a remaining candidate is safe.
+     */
+    public static String forRequest(Set<String> excludedAllergens) {
+        if (excludedAllergens == null || excludedAllergens.isEmpty()) {
+            return TEXT;
+        }
+        return TEXT + "\nACTIVE ALLERGEN CONSTRAINT (hard filter): the customer stated an allergy. "
+                + "Candidates containing these allergens, or whose allergen data is unknown or "
+                + "absent, have already been excluded: "
+                + String.join(", ", excludedAllergens)
+                + ". Never call any candidate safe; restate only the allergen data supplied for "
+                + "each candidate.";
     }
 }

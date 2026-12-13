@@ -95,6 +95,32 @@ class AiDraftAdapterTest {
         assertThat(result.answer()).isNull();
     }
 
+    @Test
+    void candidateRowsCarryPositiveAllergenDataAndUnknownForMissingData() throws Exception {
+        AiRecommendationItemView withData = new AiRecommendationItemView(
+                menuItemId, "Phở Bò", UUID.randomUUID(), "Quán Phở Sài Gòn",
+                new BigDecimal("65000"), new BigDecimal("2.00"), new BigDecimal("4.50"),
+                "nearby", List.of("peanut", "gluten"), "https://cdn.foodya.test/pho-bo.jpg");
+        AiRecommendationItemView withoutData = new AiRecommendationItemView(
+                UUID.randomUUID(), "Mystery Dish", UUID.randomUUID(), "Quán Phở Sài Gòn",
+                new BigDecimal("30000"), new BigDecimal("2.00"), new BigDecimal("4.50"),
+                "nearby");
+        AiDraftRequest request = new AiDraftRequest(
+                "grounding rules", "pho for lunch", "none", "not available",
+                new BigDecimal("15"), List.of(withData, withoutData));
+
+        JsonNode content = objectMapper.readTree(adapter.buildUserContent(request));
+
+        JsonNode first = content.path("candidates").get(0).path("allergens");
+        assertThat(first).hasSize(2);
+        assertThat(first.get(0).asText()).isEqualTo("peanut");
+        assertThat(first.get(1).asText()).isEqualTo("gluten");
+        // Missing allergen data is sent explicitly as unknown, never as an empty safe list.
+        JsonNode second = content.path("candidates").get(1).path("allergens");
+        assertThat(second).hasSize(1);
+        assertThat(second.get(0).asText()).isEqualTo("unknown");
+    }
+
     private AiDraftRequest request() {
         AiRecommendationItemView item = new AiRecommendationItemView(
                 menuItemId,

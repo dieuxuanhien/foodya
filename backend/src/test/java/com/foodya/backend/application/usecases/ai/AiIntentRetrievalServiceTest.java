@@ -16,6 +16,8 @@ import com.foodya.backend.application.ports.out.SystemParameterPort;
 import com.foodya.backend.application.usecases.WeatherCacheService;
 import com.foodya.backend.domain.entities.MenuItem;
 import com.foodya.backend.domain.entities.Restaurant;
+import com.foodya.backend.domain.value_objects.AllergenConstraint;
+import com.foodya.backend.domain.value_objects.MenuItemMetadata;
 import com.foodya.backend.domain.value_objects.RestaurantStatus;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -23,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -183,6 +186,61 @@ class AiIntentRetrievalServiceTest {
     }
 
     @Test
+    void peanutAllergyExcludesItemsListingPeanutsUnknownOrNoData() {
+        Restaurant restaurant = activeRestaurant("Allergy Kitchen", "10.7700000", "106.7000000");
+        MenuItem listsPeanuts = availableItem(restaurant, "Pad Thai", "60000",
+                metadata("peanut"));
+        MenuItem unknown = availableItem(restaurant, "House Special", "60000",
+                metadata("unknown"));
+        MenuItem noData = availableItem(restaurant, "Mystery Dish", "60000", null);
+        MenuItem safe = availableItem(restaurant, "Steamed Rice", "20000",
+                metadata("gluten"));
+        givenActiveCatalog(restaurant, listsPeanuts, unknown, noData, safe);
+
+        String prompt = "toi di ung dau phong";
+        Set<String> allergens = AllergenConstraint.detect(prompt);
+        RecommendationIntent intent = service.parseIntent(prompt);
+        AiRetrievalResult result = service.retrieve(
+                new AiRetrievalQuery(prompt, "none", intent, null, null, allergens));
+
+        assertThat(allergens).isNotEmpty();
+        assertThat(result.recommendations())
+                .extracting(AiRecommendationItemView::menuItemName)
+                .containsExactly("Steamed Rice");
+    }
+
+    @Test
+    void vectorSearchCarriesTheAllergenConstraintIntoTheDatabaseQuery() {
+        Restaurant restaurant = activeRestaurant("Allergy Vector Kitchen", "10.7700000", "106.7000000");
+        MenuItem item = availableItem(restaurant, "Pad Thai", "60000", metadata("peanut"));
+        givenActiveCatalog(restaurant, item);
+        when(aiCatalogVectorPort.isReady()).thenReturn(true);
+        when(aiEmbeddingPort.embedText(anyString(), org.mockito.ArgumentMatchers.eq(AiEmbeddingTaskType.QUERY)))
+                .thenReturn(List.of(1.0));
+        when(aiCatalogVectorPort.search(org.mockito.ArgumentMatchers.any(AiCatalogSearchQuery.class)))
+                .thenReturn(List.of());
+
+        String prompt = "di ung dau phong";
+        Set<String> allergens = AllergenConstraint.detect(prompt);
+        RecommendationIntent intent = service.parseIntent(prompt);
+        service.retrieve(new AiRetrievalQuery(prompt, "none", intent, null, null, allergens));
+
+        org.mockito.ArgumentCaptor<AiCatalogSearchQuery> captor =
+                org.mockito.ArgumentCaptor.forClass(AiCatalogSearchQuery.class);
+        org.mockito.Mockito.verify(aiCatalogVectorPort).search(captor.capture());
+        assertThat(captor.getValue().excludedAllergens()).contains("peanut", "peanuts");
+    }
+
+    @Test
+    void allergenConstraintIsExposedAsNonRelaxable() {
+        String prompt = "di ung dau phong";
+        AiRetrievalQuery query = new AiRetrievalQuery(prompt, "none", service.parseIntent(prompt),
+                null, null, AllergenConstraint.detect(prompt));
+
+        assertThat(query.nonRelaxableConstraints()).contains("peanut", "peanuts");
+    }
+
+    @Test
     void queryEmbeddingUsesTheCurrentTurnWithoutConversationHistory() {
         Restaurant restaurant = activeRestaurant("Vector Kitchen", "10.7700000", "106.7000000");
         MenuItem first = availableItem(restaurant, "Com Tam", "45000");
@@ -232,6 +290,10 @@ class AiIntentRetrievalServiceTest {
     }
 
     private MenuItem availableItem(Restaurant restaurant, String name, String price) {
+        return availableItem(restaurant, name, price, null);
+    }
+
+    private MenuItem availableItem(Restaurant restaurant, String name, String price, MenuItemMetadata metadata) {
         MenuItem item = new MenuItem();
         item.setId(UUID.randomUUID());
         item.setRestaurantId(restaurant.getId());
@@ -240,6 +302,13 @@ class AiIntentRetrievalServiceTest {
         item.setPrice(new BigDecimal(price));
         item.setActive(true);
         item.setAvailable(true);
+        item.setMetadata(metadata);
         return item;
+    }
+
+    private MenuItemMetadata metadata(String... allergens) {
+        MenuItemMetadata metadata = new MenuItemMetadata();
+        metadata.setAllergens(List.of(allergens));
+        return metadata;
     }
 }

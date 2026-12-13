@@ -30,6 +30,11 @@ import java.util.UUID;
  * removed, and if nothing survives — or the call fails, times out or is rate limited — the
  * deterministic scorer's list is returned with MSG-011. Names, prices, images and restaurant
  * details are never read from model text.
+ *
+ * <p>When an allergen constraint is active the system instruction also names the excluded
+ * labels and forbids asserting safety; the model may only restate the allergen data supplied
+ * with each candidate row. The confirmation disclaimer itself is appended deterministically by
+ * the orchestrator (see {@link AllergenDisclaimer}), never left to the model.
  */
 public class AiGenerationService implements AiGenerationPort {
 
@@ -65,7 +70,7 @@ public class AiGenerationService implements AiGenerationPort {
         long startedAt = System.nanoTime();
         try {
             draft = aiDraftPort.generateRecommendationDraft(new AiDraftRequest(
-                    AiGenerationSystemInstruction.TEXT,
+                    AiGenerationSystemInstruction.forRequest(request.excludedAllergens()),
                     request.prompt(),
                     request.conversationContext(),
                     request.weatherSummary(),

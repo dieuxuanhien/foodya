@@ -185,7 +185,8 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                 request.lng(),
                 maxShippingDistanceKm,
                 activeRestaurants,
-                activeMenuItemsById
+                activeMenuItemsById,
+                request.excludedAllergens()
         );
 
         Map<UUID, BigDecimal> distanceByRestaurant = computeDistanceByRestaurant(
@@ -203,7 +204,8 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                 vectorSimilarityByMenuItem,
                 distanceByRestaurant,
                 locationProvided,
-                intent
+                intent,
+                request.excludedAllergens()
         );
         String loweredPrompt = normalizedPrompt.toLowerCase(Locale.ROOT);
         List<AiRecommendationItemView> recommendations = new ArrayList<>();
@@ -235,6 +237,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                     distanceKm,
                     restaurant.getAvgRating(),
                     reason(item, loweredPrompt, distanceKm, restaurant.getAvgRating(), weather.signal(), intent),
+                    item.getMetadata() == null ? List.of() : item.getMetadata().getAllergens(),
                     item.getImageUrl()));
             candidates.add(new AiRetrievalCandidate(item.getId(), scored.score()));
         }
@@ -255,7 +258,8 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                                                  Map<UUID, Double> vectorSimilarityByMenuItem,
                                                  Map<UUID, BigDecimal> distanceByRestaurant,
                                                  boolean locationProvided,
-                                                 RecommendationIntent intent) {
+                                                 RecommendationIntent intent,
+                                                 Set<String> excludedAllergens) {
         Map<UUID, MenuItem> dedup = new LinkedHashMap<>();
         Collection<UUID> activeRestaurantIds = activeRestaurants.keySet();
 
@@ -286,9 +290,21 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
             }
         }
 
+        // When an allergen constraint is active the candidate universe is the whole safe
+        // catalog, not just items whose name matched the turn. Otherwise a name match that is
+        // then excluded for listing the allergen would suppress safe alternatives entirely.
+        if (!excludedAllergens.isEmpty()) {
+            for (MenuItem item : menuItemPort.findByActiveTrueAndAvailableTrueAndDeletedAtIsNull()) {
+                dedup.putIfAbsent(item.getId(), item);
+            }
+        }
+
         List<MenuItem> scoped = dedup.values().stream()
                 .filter(MenuItem::isAvailable)
                 .filter(item -> activeRestaurantIds.contains(item.getRestaurantId()))
+                // Hard safety filter: unknown/empty allergen data is never safe. Applied to
+                // every candidate path so no fallback can reintroduce an unsafe item.
+                .filter(item -> !item.hasUnknownOrConflictingAllergens(excludedAllergens))
                 .toList();
 
         List<MenuItem> strictMatched = scoped.stream()
@@ -308,6 +324,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         if (intent.hasHardConstraints()) {
             List<MenuItem> broadened = menuItemPort.findByActiveTrueAndAvailableTrueAndDeletedAtIsNull().stream()
                     .filter(item -> activeRestaurantIds.contains(item.getRestaurantId()))
+                    .filter(item -> !item.hasUnknownOrConflictingAllergens(excludedAllergens))
                     .filter(item -> !locationProvided || distanceByRestaurant.containsKey(item.getRestaurantId()))
                     .filter(item -> !intent.requireNotSpicy() || !isLikelySpicy(item))
                     .filter(item -> !intent.requireVegetarian() || isLikelyVegetarian(item))
@@ -470,7 +487,8 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                                                        BigDecimal lng,
                                                        BigDecimal maxShippingDistanceKm,
                                                        Map<UUID, Restaurant> activeRestaurants,
-                                                       Map<UUID, MenuItem> activeMenuItemsById) {
+                                                       Map<UUID, MenuItem> activeMenuItemsById,
+                                                       Set<String> excludedAllergens) {
         if (!aiCatalogVectorPort.isReady()) {
             return Map.of();
         }
@@ -485,9 +503,9 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
             }
 
             Set<String> h3Cells = deliveryRadiusCells(lat, lng, maxShippingDistanceKm);
-            // Cuisine and allergen constraints are not carried by RecommendationIntent or the
-            // chat session yet; they travel on the query (and are filtered in SQL) once the
-            // intent/session layers supply them, without touching the port again.
+            // Allergens are a hard safety constraint, never a ranking signal. They are applied
+            // in SQL (unknown/empty data is excluded too) and are never relaxed by the
+            // empty-result ladder — see AiRetrievalQuery.nonRelaxableConstraints().
             AiCatalogSearchQuery query = AiCatalogSearchQuery.active(
                     queryEmbedding,
                     RAG_TOP_K,
@@ -495,7 +513,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                     intent.maxPrice(),
                     intent.minRestaurantRating(),
                     Set.of(),
-                    Set.of());
+                    excludedAllergens);
 
             Map<UUID, Double> similarityByMenu = new LinkedHashMap<>();
             List<AiCatalogVectorHit> hits = aiCatalogVectorPort.search(query);
