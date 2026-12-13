@@ -238,7 +238,7 @@ public class AppConfig {
 		return new AsyncTaskAdapter(aiCatalogRebuildExecutor);
 	}
 
-	@Bean(destroyMethod = "shutdown")
+	@Bean(destroyMethod = "shutdownNow")
 	public java.util.concurrent.ScheduledExecutorService aiCatalogDebounceScheduler() {
 		return java.util.concurrent.Executors.newSingleThreadScheduledExecutor(runnable -> {
 			Thread scheduler = new Thread(runnable, "ai-catalog-debounce-scheduler");

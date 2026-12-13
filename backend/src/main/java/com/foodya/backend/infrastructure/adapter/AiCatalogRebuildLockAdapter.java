@@ -30,35 +30,34 @@ public class AiCatalogRebuildLockAdapter implements AiCatalogRebuildLockPort {
 
     @Override
     public boolean tryAcquire(UUID jobId) {
-        try {
-            LocalDateTime now = LocalDateTime.now();
-            int updated = jdbcTemplate.update(
-                    """
-                    UPDATE ai_catalog_rebuild_job
-                    SET status = 'RUNNING', job_id = ?, started_at = ?, locked_until = ?
-                    WHERE id = 1
-                      AND (status <> 'RUNNING' OR locked_until IS NULL OR locked_until < ?)
-                    """,
-                    jobId,
-                    now,
-                    now.plusMinutes(LEASE_MINUTES),
-                    now
-            );
-            return updated == 1;
-        } catch (DataAccessException ex) {
-            return false;
-        }
+        LocalDateTime now = LocalDateTime.now();
+        int updated = jdbcTemplate.update(
+                """
+                UPDATE ai_catalog_rebuild_job
+                SET status = 'RUNNING', job_id = ?, started_at = ?, locked_until = ?
+                WHERE id = 1
+                  AND (status <> 'RUNNING' OR locked_until IS NULL OR locked_until < ?)
+                """,
+                jobId,
+                now,
+                now.plusMinutes(LEASE_MINUTES),
+                now
+        );
+        return updated == 1;
     }
 
     @Override
     public Optional<UUID> currentJobId() {
         try {
+            LocalDateTime now = LocalDateTime.now();
             List<String> jobIds = jdbcTemplate.query(
                     """
                     SELECT job_id FROM ai_catalog_rebuild_job
                     WHERE id = 1 AND status = 'RUNNING' AND job_id IS NOT NULL
+                      AND (locked_until IS NULL OR locked_until >= ?)
                     """,
-                    (rs, rowNum) -> rs.getString("job_id")
+                    (rs, rowNum) -> rs.getString("job_id"),
+                    now
             );
             return jobIds.isEmpty() ? Optional.empty() : Optional.of(UUID.fromString(jobIds.get(0)));
         } catch (DataAccessException ex) {
