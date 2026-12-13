@@ -6,15 +6,18 @@ import com.foodya.backend.application.ports.out.AiCatalogIndexPort;
 import com.foodya.backend.application.ports.out.AiCatalogVectorPort;
 import com.foodya.backend.application.ports.out.AiEmbeddingPort;
 import com.foodya.backend.application.ports.out.AiEmbeddingTaskType;
+import com.foodya.backend.application.ports.out.MenuItemPort;
+import com.foodya.backend.application.ports.out.RestaurantPort;
 import com.foodya.backend.domain.entities.MenuItem;
 import com.foodya.backend.domain.entities.Restaurant;
 import com.foodya.backend.domain.value_objects.MenuItemMetadata;
+import com.foodya.backend.domain.value_objects.RestaurantStatus;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -23,41 +26,48 @@ import java.util.UUID;
  * Catalog indexing module boundary: keeps the embedded vector snapshot aligned with the
  * active catalog.
  *
+ * <p>Rebuilds run off the request path. An authenticated admin trigger, a debounced listener on
+ * menu item writes, or the nightly reindex calls {@link #rebuild()}; no customer request does.
+ *
  * <p>Chunk text is built from <strong>stable</strong> fields only. Price, rating,
  * availability, open state and distance are deliberately excluded: they change without the
  * dish changing, so embedding them would force a re-embed on every price edit and leave
  * vectors quoting stale prices. Those values belong in retrieval filters, not in embeddings.
  *
  * <p>A content hash per item lets a rebuild skip rows whose chunk text has not changed, so
- * re-indexing is cheap and idempotent.
+ * re-indexing is cheap and idempotent. Changed items are embedded in batches through
+ * {@link AiEmbeddingPort#embedTexts(List)}, never one provider call per item.
  */
 public class AiCatalogIndexService implements AiCatalogIndexPort {
 
-    private static final int RAG_REFRESH_SECONDS = 900;
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
     private final AiEmbeddingPort aiEmbeddingPort;
     private final AiCatalogVectorPort aiCatalogVectorPort;
-    private volatile Instant lastRagSnapshotAt;
+    private final MenuItemPort menuItemPort;
+    private final RestaurantPort restaurantPort;
 
-    public AiCatalogIndexService(AiEmbeddingPort aiEmbeddingPort, AiCatalogVectorPort aiCatalogVectorPort) {
+    public AiCatalogIndexService(MenuItemPort menuItemPort,
+                                 RestaurantPort restaurantPort,
+                                 AiEmbeddingPort aiEmbeddingPort,
+                                 AiCatalogVectorPort aiCatalogVectorPort) {
+        this.menuItemPort = menuItemPort;
+        this.restaurantPort = restaurantPort;
         this.aiEmbeddingPort = aiEmbeddingPort;
         this.aiCatalogVectorPort = aiCatalogVectorPort;
     }
 
     @Override
-    public void ensureSnapshot(Map<UUID, Restaurant> activeRestaurants,
-                               Map<UUID, MenuItem> activeMenuItemsById) {
-        long chunkCount = aiCatalogVectorPort.countChunks();
-        if (chunkCount == activeMenuItemsById.size()
-                && lastRagSnapshotAt != null
-                && Instant.now().isBefore(lastRagSnapshotAt.plusSeconds(RAG_REFRESH_SECONDS))) {
+    public void rebuild() {
+        if (!aiCatalogVectorPort.isReady()) {
             return;
         }
 
+        Map<UUID, Restaurant> activeRestaurants = activeRestaurantsById();
         Map<UUID, String> existingHashes = aiCatalogVectorPort.findContentHashes();
-        List<AiCatalogChunkDocument> chunks = new ArrayList<>();
-        for (MenuItem item : activeMenuItemsById.values()) {
+
+        List<ChangedChunk> changed = new ArrayList<>();
+        for (MenuItem item : menuItemPort.findByActiveTrueAndAvailableTrueAndDeletedAtIsNull()) {
             Restaurant restaurant = activeRestaurants.get(item.getRestaurantId());
             if (restaurant == null) {
                 continue;
@@ -67,25 +77,42 @@ public class AiCatalogIndexService implements AiCatalogIndexPort {
             if (contentHash.equals(existingHashes.get(item.getId()))) {
                 continue;
             }
-            // Index text is a document, not a query: embed it with RETRIEVAL_DOCUMENT.
-            List<Double> embedding = aiEmbeddingPort.embedText(chunkText, AiEmbeddingTaskType.DOCUMENT);
-            if (embedding.isEmpty()) {
+            changed.add(new ChangedChunk(item, chunkText, contentHash));
+        }
+
+        if (changed.isEmpty()) {
+            return;
+        }
+
+        List<List<Double>> embeddings = aiEmbeddingPort.embedTexts(
+                changed.stream().map(chunk -> chunk.chunkText).toList(),
+                AiEmbeddingTaskType.DOCUMENT);
+        List<AiCatalogChunkDocument> chunks = new ArrayList<>(changed.size());
+        for (int index = 0; index < changed.size(); index++) {
+            List<Double> embedding = index < embeddings.size() ? embeddings.get(index) : List.of();
+            if (embedding == null || embedding.isEmpty()) {
                 continue;
             }
+            ChangedChunk chunk = changed.get(index);
             chunks.add(new AiCatalogChunkDocument(
-                    item.getId(),
-                    item.getRestaurantId(),
-                    chunkText,
-                    metadataJson(item),
-                    contentHash,
+                    chunk.item.getId(),
+                    chunk.item.getRestaurantId(),
+                    chunk.chunkText,
+                    metadataJson(chunk.item),
+                    chunk.contentHash,
                     embedding
             ));
         }
 
         if (!chunks.isEmpty()) {
             aiCatalogVectorPort.upsertChunks(chunks);
-            lastRagSnapshotAt = Instant.now();
         }
+    }
+
+    private Map<UUID, Restaurant> activeRestaurantsById() {
+        return restaurantPort.findAll().stream()
+                .filter(restaurant -> restaurant.getStatus() == RestaurantStatus.ACTIVE)
+                .collect(LinkedHashMap::new, (map, restaurant) -> map.put(restaurant.getId(), restaurant), Map::putAll);
     }
 
     /**
@@ -138,5 +165,8 @@ public class AiCatalogIndexService implements AiCatalogIndexPort {
 
     private static String safe(String value) {
         return value == null ? "" : value;
+    }
+
+    private record ChangedChunk(MenuItem item, String chunkText, String contentHash) {
     }
 }

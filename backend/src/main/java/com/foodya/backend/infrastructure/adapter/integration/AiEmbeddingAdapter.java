@@ -20,4 +20,9 @@ public class AiEmbeddingAdapter implements AiEmbeddingPort {
     public List<Double> embedText(String text, AiEmbeddingTaskType taskType) {
         return googleAiStudioClient.embedText(text, taskType);
     }
+
+    @Override
+    public List<List<Double>> embedTexts(List<String> texts, AiEmbeddingTaskType taskType) {
+        return googleAiStudioClient.embedTexts(texts, taskType);
+    }
 }

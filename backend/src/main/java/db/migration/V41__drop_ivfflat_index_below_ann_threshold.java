@@ -18,7 +18,7 @@ import java.sql.Statement;
  *
  * No-ops on non-PostgreSQL engines (H2 tests), matching the other pgvector migrations.
  */
-public class V40__drop_ivfflat_index_below_ann_threshold extends BaseJavaMigration {
+public class V41__drop_ivfflat_index_below_ann_threshold extends BaseJavaMigration {
 
     private static final String[] POSTGRES_SQL = new String[] {
         "DROP INDEX IF EXISTS ai_catalog_chunks_embedding_ivfflat_idx"
