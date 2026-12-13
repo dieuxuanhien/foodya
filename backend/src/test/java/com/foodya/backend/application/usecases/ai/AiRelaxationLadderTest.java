@@ -57,7 +57,8 @@ class AiRelaxationLadderTest {
                 geoPort,
                 weatherCacheService,
                 aiEmbeddingPort,
-                aiCatalogVectorPort);
+                aiCatalogVectorPort,
+                mock(com.foodya.backend.application.ports.out.AiCatalogLexicalPort.class));
 
         when(restaurantPort.findAll()).thenReturn(List.of());
         when(menuItemPort.findByActiveTrueAndAvailableTrueAndDeletedAtIsNull()).thenReturn(List.of());

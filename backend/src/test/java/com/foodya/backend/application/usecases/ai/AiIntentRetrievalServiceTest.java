@@ -43,6 +43,7 @@ class AiIntentRetrievalServiceTest {
     private WeatherCacheService weatherCacheService;
     private AiEmbeddingPort aiEmbeddingPort;
     private AiCatalogVectorPort aiCatalogVectorPort;
+    private com.foodya.backend.application.ports.out.AiCatalogLexicalPort aiCatalogLexicalPort;
     private AiIntentRetrievalService service;
 
     @BeforeEach
@@ -54,6 +55,7 @@ class AiIntentRetrievalServiceTest {
         weatherCacheService = mock(WeatherCacheService.class);
         aiEmbeddingPort = mock(AiEmbeddingPort.class);
         aiCatalogVectorPort = mock(AiCatalogVectorPort.class);
+        aiCatalogLexicalPort = mock(com.foodya.backend.application.ports.out.AiCatalogLexicalPort.class);
         service = new AiIntentRetrievalService(
                 menuItemPort,
                 restaurantPort,
@@ -61,7 +63,8 @@ class AiIntentRetrievalServiceTest {
                 geoPort,
                 weatherCacheService,
                 aiEmbeddingPort,
-                aiCatalogVectorPort);
+                aiCatalogVectorPort,
+                aiCatalogLexicalPort);
 
         when(menuItemPort.findByActiveTrueAndDeletedAtIsNullAndNameContainingIgnoreCase(anyString()))
                 .thenReturn(List.of());
@@ -260,6 +263,151 @@ class AiIntentRetrievalServiceTest {
                 org.mockito.ArgumentMatchers.eq(AiEmbeddingTaskType.QUERY));
         assertThat(textCaptor.getValue()).isEqualTo(prompt);
         assertThat(textCaptor.getValue()).doesNotContain("old turn");
+    }
+
+    @Test
+    void diacriticStrippedNameMatchesAccentedDishThroughTheLexicalPath() {
+        Restaurant restaurant = activeRestaurant("Vector Kitchen", "10.7700000", "106.7000000");
+        MenuItem phoBo = availableItem(restaurant, "Phở Bò Tái", "65000");
+        givenActiveCatalog(restaurant, phoBo);
+        when(aiCatalogVectorPort.isReady()).thenReturn(true);
+        when(aiEmbeddingPort.embedText(anyString(), org.mockito.ArgumentMatchers.eq(AiEmbeddingTaskType.QUERY)))
+                .thenReturn(List.of(1.0));
+        when(aiCatalogVectorPort.search(org.mockito.ArgumentMatchers.any(AiCatalogSearchQuery.class)))
+                .thenReturn(List.of());
+        when(aiCatalogLexicalPort.search(anyString(), org.mockito.ArgumentMatchers.any(AiCatalogSearchQuery.class)))
+                .thenReturn(List.of(new com.foodya.backend.application.dto.AiCatalogLexicalHit(phoBo.getId(), 0.8)));
+        enableHybridSearch();
+
+        String prompt = "pho bo tai";
+        RecommendationIntent intent = service.parseIntent(prompt);
+        AiRetrievalResult result = service.retrieve(new AiRetrievalQuery(prompt, "none", intent, null, null));
+
+        assertThat(result.recommendations())
+                .extracting(AiRecommendationItemView::menuItemName)
+                .containsExactly("Phở Bò Tái");
+    }
+
+    @Test
+    void hybridSearchOffNeverQueriesTheLexicalPath() {
+        Restaurant restaurant = activeRestaurant("Vector Kitchen", "10.7700000", "106.7000000");
+        MenuItem first = availableItem(restaurant, "Com Tam", "45000");
+        givenActiveCatalog(restaurant, first);
+        when(aiCatalogVectorPort.isReady()).thenReturn(true);
+        when(aiEmbeddingPort.embedText(anyString(), org.mockito.ArgumentMatchers.eq(AiEmbeddingTaskType.QUERY)))
+                .thenReturn(List.of(1.0));
+        when(aiCatalogVectorPort.search(org.mockito.ArgumentMatchers.any(AiCatalogSearchQuery.class)))
+                .thenReturn(List.of());
+        // The system parameter defaults to off, so no override is seeded here.
+
+        String prompt = "an gi do";
+        RecommendationIntent intent = service.parseIntent(prompt);
+        AiRetrievalResult result = service.retrieve(new AiRetrievalQuery(prompt, "none", intent, null, null));
+
+        org.mockito.Mockito.verify(aiCatalogLexicalPort, org.mockito.Mockito.never())
+                .search(anyString(), org.mockito.ArgumentMatchers.any(AiCatalogSearchQuery.class));
+        assertThat(result.recommendations()).isEmpty();
+    }
+
+    @Test
+    void fusionReordersCandidatesWhenBothSignalsDisagree() {
+        Restaurant restaurant = activeRestaurant("Vector Kitchen", "10.7700000", "106.7000000");
+        MenuItem lexicalTop = availableItem(restaurant, "Phở Gà", "62000");
+        MenuItem vectorTop = availableItem(restaurant, "Bún Bò Huế", "70000");
+        givenActiveCatalog(restaurant, lexicalTop, vectorTop);
+        when(aiCatalogVectorPort.isReady()).thenReturn(true);
+        when(aiEmbeddingPort.embedText(anyString(), org.mockito.ArgumentMatchers.eq(AiEmbeddingTaskType.QUERY)))
+                .thenReturn(List.of(1.0));
+        when(aiCatalogVectorPort.search(org.mockito.ArgumentMatchers.any(AiCatalogSearchQuery.class)))
+                .thenReturn(List.of(
+                        new AiCatalogVectorHit(vectorTop.getId(), restaurant.getId(), "chunk", 0.90),
+                        new AiCatalogVectorHit(lexicalTop.getId(), restaurant.getId(), "chunk", 0.50)));
+        // The lexical list ranks the other item first; fusion must let both signals count.
+        when(aiCatalogLexicalPort.search(anyString(), org.mockito.ArgumentMatchers.any(AiCatalogSearchQuery.class)))
+                .thenReturn(List.of(new com.foodya.backend.application.dto.AiCatalogLexicalHit(lexicalTop.getId(), 0.8)));
+        enableHybridSearch();
+
+        String prompt = "an gi do";
+        RecommendationIntent intent = service.parseIntent(prompt);
+        AiRetrievalResult result = service.retrieve(new AiRetrievalQuery(prompt, "none", intent, null, null));
+
+        assertThat(result.recommendations())
+                .extracting(AiRecommendationItemView::menuItemName)
+                .containsExactly("Phở Gà", "Bún Bò Huế");
+    }
+
+    @Test
+    void lexicalQueryCarriesTheSameFiltersAndLimitAsTheVectorQuery() {
+        Restaurant restaurant = activeRestaurant("Vector Kitchen", "10.7700000", "106.7000000");
+        MenuItem first = availableItem(restaurant, "Com Tam", "45000");
+        givenActiveCatalog(restaurant, first);
+        when(aiCatalogVectorPort.isReady()).thenReturn(true);
+        when(geoPort.h3KRingRes9(anyDouble(), anyDouble(), anyDouble())).thenReturn(java.util.Set.of("cell-a"));
+        when(geoPort.haversineKm(anyDouble(), anyDouble(), anyDouble(), anyDouble()))
+                .thenReturn(new BigDecimal("2.00"));
+        when(aiEmbeddingPort.embedText(anyString(), org.mockito.ArgumentMatchers.eq(AiEmbeddingTaskType.QUERY)))
+                .thenReturn(List.of(1.0));
+        when(aiCatalogVectorPort.search(org.mockito.ArgumentMatchers.any(AiCatalogSearchQuery.class)))
+                .thenReturn(List.of());
+        when(aiCatalogLexicalPort.search(anyString(), org.mockito.ArgumentMatchers.any(AiCatalogSearchQuery.class)))
+                .thenReturn(List.of());
+        enableHybridSearch();
+
+        String prompt = "an gi do duoi 50k rating tu 4.0";
+        RecommendationIntent intent = service.parseIntent(prompt);
+        service.retrieve(new AiRetrievalQuery(prompt, "none", intent, new BigDecimal("10.77"), new BigDecimal("106.70")));
+
+        org.mockito.ArgumentCaptor<AiCatalogSearchQuery> captor =
+                org.mockito.ArgumentCaptor.forClass(AiCatalogSearchQuery.class);
+        org.mockito.Mockito.verify(aiCatalogLexicalPort)
+                .search(org.mockito.ArgumentMatchers.anyString(), captor.capture());
+        AiCatalogSearchQuery query = captor.getValue();
+        assertThat(query.limit()).isEqualTo(40);
+        assertThat(query.activeOnly()).isTrue();
+        assertThat(query.approvedOnly()).isTrue();
+        assertThat(query.maxPrice()).isNotNull();
+        assertThat(query.minRating()).isNotNull();
+        assertThat(query.h3Cells()).isNotEmpty();
+    }
+
+    @Test
+    void theFusionConstantIsReadFromTheSystemParameterWhenHybridSearchIsOn() {
+        Restaurant restaurant = activeRestaurant("Vector Kitchen", "10.7700000", "106.7000000");
+        MenuItem first = availableItem(restaurant, "Com Tam", "45000");
+        givenActiveCatalog(restaurant, first);
+        when(aiCatalogVectorPort.isReady()).thenReturn(true);
+        when(aiEmbeddingPort.embedText(anyString(), org.mockito.ArgumentMatchers.eq(AiEmbeddingTaskType.QUERY)))
+                .thenReturn(List.of(1.0));
+        when(aiCatalogVectorPort.search(org.mockito.ArgumentMatchers.any(AiCatalogSearchQuery.class)))
+                .thenReturn(List.of());
+        enableHybridSearch();
+        when(systemParameterPort.findById("ai.retrieval.fusion_constant"))
+                .thenReturn(Optional.of(parameter("ai.retrieval.fusion_constant", "NUMBER", "1")));
+
+        String prompt = "an gi do";
+        RecommendationIntent intent = service.parseIntent(prompt);
+        AiRetrievalResult result = service.retrieve(new AiRetrievalQuery(prompt, "none", intent, null, null));
+
+        // Configuration contract: the runtime parameter key is looked up, and a valid value
+        // does not disturb retrieval.
+        org.mockito.Mockito.verify(systemParameterPort).findById("ai.retrieval.fusion_constant");
+        assertThat(result.recommendations())
+                .extracting(AiRecommendationItemView::menuItemName)
+                .containsExactly("Com Tam");
+    }
+
+    private void enableHybridSearch() {
+        when(aiCatalogLexicalPort.isReady()).thenReturn(true);
+        when(systemParameterPort.findById("ai.chat.hybrid_search.enabled"))
+                .thenReturn(Optional.of(parameter("ai.chat.hybrid_search.enabled", null, "true")));
+    }
+
+    private com.foodya.backend.domain.entities.SystemParameter parameter(String key, String type, String value) {
+        com.foodya.backend.domain.entities.SystemParameter parameter =
+                new com.foodya.backend.domain.entities.SystemParameter();
+        parameter.setKey(key);
+        parameter.setValue(value);
+        return parameter;
     }
 
     private void givenActiveCatalog(Object... entries) {

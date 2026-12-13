@@ -77,7 +77,8 @@ class AiRecommendationServiceRetrievalTests {
                 geoPort,
                 weatherCacheService,
                 aiEmbeddingPort,
-                aiCatalogVectorPort);
+                aiCatalogVectorPort,
+                mock(com.foodya.backend.application.ports.out.AiCatalogLexicalPort.class));
         service = new AiRecommendationService(
                 retrieval,
                 aiGenerationPort,

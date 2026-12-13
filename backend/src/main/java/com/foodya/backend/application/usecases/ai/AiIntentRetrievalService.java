@@ -1,5 +1,6 @@
 package com.foodya.backend.application.usecases.ai;
 
+import com.foodya.backend.application.dto.AiCatalogLexicalHit;
 import com.foodya.backend.application.dto.AiCatalogSearchQuery;
 import com.foodya.backend.application.dto.AiCatalogVectorHit;
 import com.foodya.backend.application.dto.AiRecommendationItemView;
@@ -10,6 +11,7 @@ import com.foodya.backend.application.dto.AiRetrievalResult;
 import com.foodya.backend.application.dto.MealTypePreference;
 import com.foodya.backend.application.dto.RecommendationIntent;
 import com.foodya.backend.application.dto.WeatherData;
+import com.foodya.backend.application.ports.out.AiCatalogLexicalPort;
 import com.foodya.backend.application.ports.out.AiCatalogVectorPort;
 import com.foodya.backend.application.ports.out.AiEmbeddingPort;
 import com.foodya.backend.application.ports.out.AiEmbeddingTaskType;
@@ -52,6 +54,9 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
     private static final int TOP_K_RECOMMENDATIONS = 5;
     private static final int RAG_TOP_K = 40;
     private static final int DEFAULT_MAX_SHIPPING_KM = 15;
+    private static final int DEFAULT_RRF_CONSTANT = 10;
+    static final String HYBRID_SEARCH_FLAG = "ai.retrieval.hybrid_search.enabled";
+    static final String FUSION_CONSTANT_KEY = "ai.retrieval.fusion_constant";
     private static final Pattern TOKEN_SPLITTER = Pattern.compile("[^\\p{L}\\p{Nd}]+");
 
     private static final Set<String> NEARBY_HINTS = Set.of("near", "nearby", "gan", "quanhday", "nhahanggan", "restaurantnear");
@@ -84,6 +89,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
     private final WeatherCacheService weatherCacheService;
     private final AiEmbeddingPort aiEmbeddingPort;
     private final AiCatalogVectorPort aiCatalogVectorPort;
+    private final AiCatalogLexicalPort aiCatalogLexicalPort;
 
     public AiIntentRetrievalService(MenuItemPort menuItemPort,
                                     RestaurantPort restaurantPort,
@@ -91,7 +97,8 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                                     GeoPort geoPort,
                                     WeatherCacheService weatherCacheService,
                                     AiEmbeddingPort aiEmbeddingPort,
-                                    AiCatalogVectorPort aiCatalogVectorPort) {
+                                    AiCatalogVectorPort aiCatalogVectorPort,
+                                    AiCatalogLexicalPort aiCatalogLexicalPort) {
         this.menuItemPort = menuItemPort;
         this.restaurantPort = restaurantPort;
         this.systemParameterPort = systemParameterPort;
@@ -99,6 +106,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         this.weatherCacheService = weatherCacheService;
         this.aiEmbeddingPort = aiEmbeddingPort;
         this.aiCatalogVectorPort = aiCatalogVectorPort;
+        this.aiCatalogLexicalPort = aiCatalogLexicalPort;
     }
 
     @Override
@@ -212,12 +220,37 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                     request.excludedAllergens(),
                     applyRadius
             );
+
+            // Hybrid search is opt-in: the flag defaults off so the evaluation harness can
+            // measure lexical + fusion against the vector-only baseline before it ships.
+            List<UUID> lexicalRankedIds = List.of();
+            Map<UUID, Double> fusionScore = Map.of();
+            if (hybridSearchEnabled()) {
+                List<UUID> lexicalIds = retrieveLexicalIds(
+                        normalizedPrompt,
+                        currentIntent,
+                        request.lat(),
+                        request.lng(),
+                        maxShippingDistanceKm,
+                        activeMenuItemsById,
+                        request.excludedAllergens());
+                lexicalRankedIds = lexicalIds;
+                if (!lexicalIds.isEmpty() || !vectorSimilarityByMenuItem.isEmpty()) {
+                    fusionScore = ReciprocalRankFusion.fuse(
+                            new ArrayList<>(vectorSimilarityByMenuItem.keySet()),
+                            lexicalIds,
+                            rrfConstant());
+                }
+            }
+            final Map<UUID, Double> fusionScoreByMenuItem = fusionScore;
+
             List<MenuItem> candidateItems = resolveCandidateItems(
                     tokens,
                     normalizedPrompt,
                     activeRestaurants,
                     activeMenuItemsById,
                     vectorSimilarityByMenuItem,
+                    lexicalRankedIds,
                     distanceByRestaurant,
                     locationProvided,
                     currentIntent,
@@ -230,6 +263,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                             activeRestaurants,
                             distanceByRestaurant,
                             vectorSimilarityByMenuItem,
+                            fusionScoreByMenuItem,
                             currentIntent,
                             weather.signal())))
                     .sorted(Comparator.comparingInt(ScoredMenuItem::score).reversed()
@@ -326,12 +360,22 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                                                  Map<UUID, Restaurant> activeRestaurants,
                                                  Map<UUID, MenuItem> activeMenuItemsById,
                                                  Map<UUID, Double> vectorSimilarityByMenuItem,
+                                                 List<UUID> lexicalRankedIds,
                                                  Map<UUID, BigDecimal> distanceByRestaurant,
                                                  boolean locationProvided,
                                                  RecommendationIntent intent,
                                                  Set<String> excludedAllergens) {
         Map<UUID, MenuItem> dedup = new LinkedHashMap<>();
         Collection<UUID> activeRestaurantIds = activeRestaurants.keySet();
+
+        // Lexical hits must be able to introduce an item the vector top-K missed; otherwise an
+        // exact dish name could still be absent from the fused candidate set.
+        for (UUID lexicalId : lexicalRankedIds) {
+            MenuItem item = activeMenuItemsById.get(lexicalId);
+            if (item != null) {
+                dedup.putIfAbsent(item.getId(), item);
+            }
+        }
 
         vectorSimilarityByMenuItem.entrySet().stream()
                 .sorted(Map.Entry.<UUID, Double>comparingByValue().reversed())
@@ -419,6 +463,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                       Map<UUID, Restaurant> activeRestaurants,
                       Map<UUID, BigDecimal> distanceByRestaurant,
                       Map<UUID, Double> vectorSimilarityByMenuItem,
+                      Map<UUID, Double> fusionScoreByMenuItem,
                       RecommendationIntent intent,
                       WeatherSignal weatherSignal) {
         String searchBlob = normalizeForSearch(item.getName() + " " + safe(item.getDescription()));
@@ -452,9 +497,17 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
             score -= 12;
         }
 
-        Double vectorSimilarity = vectorSimilarityByMenuItem.get(item.getId());
-        if (vectorSimilarity != null) {
-            score += (int) Math.round(vectorSimilarity * 35);
+        Double fusedScore = fusionScoreByMenuItem.get(item.getId());
+        if (fusedScore != null) {
+            // RRF scores are rank-based and small (roughly 0.03-0.18), so scale them to sit
+            // alongside the deterministic bonuses. Fusion replaces the raw vector similarity
+            // contribution whenever hybrid search is enabled.
+            score += (int) Math.round(fusedScore * 100);
+        } else {
+            Double vectorSimilarity = vectorSimilarityByMenuItem.get(item.getId());
+            if (vectorSimilarity != null) {
+                score += (int) Math.round(vectorSimilarity * 35);
+            }
         }
 
         if (intent.requireWarm() != null) {
@@ -696,6 +749,55 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
             summary += ", precip=" + BigDecimal.valueOf(data.precipitationMm()).setScale(1, RoundingMode.HALF_UP) + "mm";
         }
         return truncate(summary, 120);
+    }
+
+    private boolean hybridSearchEnabled() {
+        return systemParameterPort.findById("ai.chat.hybrid_search.enabled")
+                .map(SystemParameter::getValue)
+                .map(Boolean::parseBoolean)
+                .orElse(false);
+    }
+
+    private int rrfConstant() {
+        return systemParameterPort.findById("ai.rag.hybrid.rrf_k")
+                .map(SystemParameter::getValue)
+                .map(value -> {
+                    try {
+                        return Integer.parseInt(value.trim());
+                    } catch (NumberFormatException ex) {
+                        return ReciprocalRankFusion.DEFAULT_CONSTANT;
+                    }
+                })
+                .orElse(ReciprocalRankFusion.DEFAULT_CONSTANT);
+    }
+
+    private List<UUID> retrieveLexicalIds(String prompt,
+                                          RecommendationIntent intent,
+                                          BigDecimal lat,
+                                          BigDecimal lng,
+                                          BigDecimal maxShippingDistanceKm,
+                                          Map<UUID, MenuItem> activeMenuItemsById,
+                                          Set<String> excludedAllergens) {
+        if (!aiCatalogLexicalPort.isReady()) {
+            return List.of();
+        }
+        try {
+            Set<String> h3Cells = deliveryRadiusCells(lat, lng, maxShippingDistanceKm);
+            AiCatalogSearchQuery query = AiCatalogSearchQuery.active(
+                    List.of(),
+                    RAG_TOP_K,
+                    h3Cells,
+                    intent.maxPrice(),
+                    intent.minRestaurantRating(),
+                    Set.of(),
+                    excludedAllergens);
+            return aiCatalogLexicalPort.search(normalizeForSearch(prompt), query).stream()
+                    .filter(hit -> activeMenuItemsById.containsKey(hit.menuItemId()))
+                    .map(AiCatalogLexicalHit::menuItemId)
+                    .toList();
+        } catch (Exception ex) {
+            return List.of();
+        }
     }
 
     private BigDecimal maxShippingDistanceKm() {
