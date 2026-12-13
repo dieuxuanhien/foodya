@@ -52,6 +52,20 @@ import java.util.regex.Pattern;
 public class AiIntentRetrievalService implements AiRetrievalPort {
 
     private static final int TOP_K_RECOMMENDATIONS = 5;
+    private static final Map<String, String> TEENCODE = Map.ofEntries(
+            Map.entry("hok", "khong"),
+            Map.entry("ko", "khong"),
+            Map.entry("k", "khong"),
+            Map.entry("nhiu", "nhieu"),
+            Map.entry("j", "gi"),
+            Map.entry("dc", "duoc"),
+            Map.entry("vs", "voi"),
+            Map.entry("ntn", "nhu the nao"),
+            Map.entry("2ng", "2 nguoi"),
+            Map.entry("3ng", "3 nguoi"),
+            Map.entry("4ng", "4 nguoi")
+    );
+
     private static final int RAG_TOP_K = 40;
     private static final int DEFAULT_MAX_SHIPPING_KM = 15;
     private static final int DEFAULT_RRF_CONSTANT = 10;
@@ -791,7 +805,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                     intent.minRestaurantRating(),
                     Set.of(),
                     excludedAllergens);
-            return aiCatalogLexicalPort.search(normalizeForSearch(prompt), query).stream()
+            return aiCatalogLexicalPort.search(VietnameseSynonyms.expand(normalizeForSearch(prompt)), query).stream()
                     .filter(hit -> activeMenuItemsById.containsKey(hit.menuItemId()))
                     .map(AiCatalogLexicalHit::menuItemId)
                     .toList();
@@ -1040,10 +1054,25 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         if (text == null) {
             return "";
         }
-        String lowered = text.toLowerCase(Locale.ROOT);
+        String lowered = normalizeTeencode(text.toLowerCase(Locale.ROOT));
         String normalized = Normalizer.normalize(lowered, Normalizer.Form.NFD)
                 .replaceAll("\\p{M}+", "");
         return normalized.replaceAll("[^\\p{L}\\p{Nd}]+", "");
+    }
+
+    /**
+     * Real customers type shorthand and teencode. Normalising it before intent extraction keeps
+     * the money, quantity and negation patterns working on the text people actually send.
+     * Whole-word replacement only, so a budget suffix like "80k" is never rewritten.
+     */
+    private static String normalizeTeencode(String lowered) {
+        String normalized = lowered;
+        for (Map.Entry<String, String> entry : TEENCODE.entrySet()) {
+            normalized = normalized.replaceAll(
+                    "\\b" + java.util.regex.Pattern.quote(entry.getKey()) + "\\b",
+                    java.util.regex.Matcher.quoteReplacement(entry.getValue()));
+        }
+        return normalized;
     }
 
     private static String normalizeForIntent(String text) {
