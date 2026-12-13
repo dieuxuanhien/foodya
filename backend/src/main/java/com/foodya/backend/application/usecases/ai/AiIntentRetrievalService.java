@@ -3,6 +3,7 @@ package com.foodya.backend.application.usecases.ai;
 import com.foodya.backend.application.dto.AiCatalogSearchQuery;
 import com.foodya.backend.application.dto.AiCatalogVectorHit;
 import com.foodya.backend.application.dto.AiRecommendationItemView;
+import com.foodya.backend.application.dto.AiRetrievalCandidate;
 import com.foodya.backend.application.dto.AiRetrievalQuery;
 import com.foodya.backend.application.dto.AiRetrievalResult;
 import com.foodya.backend.application.dto.MealTypePreference;
@@ -204,19 +205,43 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                 locationProvided,
                 intent
         );
-        List<AiRecommendationItemView> recommendations = recommend(
-                candidateItems,
-                activeRestaurants,
-                distanceByRestaurant,
-                vectorSimilarityByMenuItem,
-                tokens,
-                normalizedPrompt,
-                intent,
-                weather.signal()
-        );
+        String loweredPrompt = normalizedPrompt.toLowerCase(Locale.ROOT);
+        List<AiRecommendationItemView> recommendations = new ArrayList<>();
+        List<AiRetrievalCandidate> candidates = new ArrayList<>();
+        List<ScoredMenuItem> ranked = candidateItems.stream()
+                .map(item -> new ScoredMenuItem(item, score(item,
+                        tokens,
+                        loweredPrompt,
+                        activeRestaurants,
+                        distanceByRestaurant,
+                        vectorSimilarityByMenuItem,
+                        intent,
+                        weather.signal())))
+                .sorted(Comparator.comparingInt(ScoredMenuItem::score).reversed()
+                        .thenComparing(scored -> scored.item().getName()))
+                .limit(TOP_K_RECOMMENDATIONS)
+                .toList();
+
+        for (ScoredMenuItem scored : ranked) {
+            MenuItem item = scored.item();
+            Restaurant restaurant = activeRestaurants.get(item.getRestaurantId());
+            BigDecimal distanceKm = distanceByRestaurant.get(item.getRestaurantId());
+            recommendations.add(new AiRecommendationItemView(
+                    item.getId(),
+                    item.getName(),
+                    item.getRestaurantId(),
+                    restaurant.getName(),
+                    item.getPrice(),
+                    distanceKm,
+                    restaurant.getAvgRating(),
+                    reason(item, loweredPrompt, distanceKm, restaurant.getAvgRating(), weather.signal(), intent),
+                    item.getImageUrl()));
+            candidates.add(new AiRetrievalCandidate(item.getId(), scored.score()));
+        }
 
         return new AiRetrievalResult(
                 recommendations,
+                candidates,
                 weather.summary(),
                 weather.weatherH3IndexRes8(),
                 maxShippingDistanceKm
@@ -298,45 +323,6 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
 
         return scoped.stream()
                 .filter(item -> !locationProvided || distanceByRestaurant.containsKey(item.getRestaurantId()))
-                .toList();
-    }
-
-    private List<AiRecommendationItemView> recommend(List<MenuItem> candidateItems,
-                                                     Map<UUID, Restaurant> activeRestaurants,
-                                                     Map<UUID, BigDecimal> distanceByRestaurant,
-                                                     Map<UUID, Double> vectorSimilarityByMenuItem,
-                                                     List<String> tokens,
-                                                     String prompt,
-                                                     RecommendationIntent intent,
-                                                     WeatherSignal weatherSignal) {
-        String loweredPrompt = prompt.toLowerCase(Locale.ROOT);
-        return candidateItems.stream()
-                .sorted(Comparator
-                        .comparingInt((MenuItem item) -> score(item,
-                                tokens,
-                                loweredPrompt,
-                                activeRestaurants,
-                                distanceByRestaurant,
-                                vectorSimilarityByMenuItem,
-                                intent,
-                                weatherSignal)).reversed()
-                        .thenComparing(MenuItem::getName)
-                )
-                .limit(TOP_K_RECOMMENDATIONS)
-                .map(item -> {
-                    Restaurant restaurant = activeRestaurants.get(item.getRestaurantId());
-                    BigDecimal distanceKm = distanceByRestaurant.get(item.getRestaurantId());
-                    return new AiRecommendationItemView(
-                            item.getId(),
-                            item.getName(),
-                            item.getRestaurantId(),
-                            restaurant.getName(),
-                            item.getPrice(),
-                            distanceKm,
-                            restaurant.getAvgRating(),
-                            reason(item, loweredPrompt, distanceKm, restaurant.getAvgRating(), weatherSignal, intent)
-                    );
-                })
                 .toList();
     }
 
@@ -894,6 +880,9 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
     }
 
     private record PriceRange(BigDecimal minPrice, BigDecimal maxPrice) {
+    }
+
+    private record ScoredMenuItem(MenuItem item, int score) {
     }
 
     private record WeatherContext(WeatherData data,

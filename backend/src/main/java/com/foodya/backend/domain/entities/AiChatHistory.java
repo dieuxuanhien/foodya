@@ -20,6 +20,8 @@ public class AiChatHistory {
 
     private String weatherH3IndexRes8;
 
+    private String retrievalTraceJson;
+
     private OffsetDateTime createdAt;
 
     private OffsetDateTime updatedAt;
@@ -91,6 +93,14 @@ public class AiChatHistory {
 
     public void setWeatherH3IndexRes8(String weatherH3IndexRes8) {
         this.weatherH3IndexRes8 = weatherH3IndexRes8;
+    }
+
+    public String getRetrievalTraceJson() {
+        return retrievalTraceJson;
+    }
+
+    public void setRetrievalTraceJson(String retrievalTraceJson) {
+        this.retrievalTraceJson = retrievalTraceJson;
     }
 
     public OffsetDateTime getCreatedAt() {

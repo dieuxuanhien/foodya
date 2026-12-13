@@ -20,6 +20,7 @@ public class AiChatHistoryMapper {
         domain.setContextLatitude(model.getContextLatitude());
         domain.setContextLongitude(model.getContextLongitude());
         domain.setWeatherH3IndexRes8(model.getWeatherH3IndexRes8());
+        domain.setRetrievalTraceJson(model.getRetrievalTraceJson());
         domain.setCreatedAt(model.getCreatedAt());
         domain.setUpdatedAt(model.getUpdatedAt());
         return domain;
@@ -38,6 +39,7 @@ public class AiChatHistoryMapper {
         model.setContextLatitude(domain.getContextLatitude());
         model.setContextLongitude(domain.getContextLongitude());
         model.setWeatherH3IndexRes8(domain.getWeatherH3IndexRes8());
+        model.setRetrievalTraceJson(domain.getRetrievalTraceJson());
         model.setCreatedAt(domain.getCreatedAt());
         model.setUpdatedAt(domain.getUpdatedAt());
         return model;

@@ -138,8 +138,8 @@ class WeatherCachingIntegrationTests {
             return null;
         }).when(cachePort).put(anyString(), any(), any());
 
-        given(aiDraftPort.generateRecommendationDraft(anyString()))
-                .willReturn("Try Pho Bo nearby");
+        given(aiDraftPort.generateRecommendationDraft(any(com.foodya.backend.application.dto.AiDraftRequest.class)))
+                .willReturn(com.foodya.backend.application.dto.AiDraftResult.empty(0, 0));
 
         given(aiChatHistoryPort.findByUserIdOrderByCreatedAtDesc(userId)).willReturn(List.of());
         given(aiChatHistoryPort.save(any(AiChatHistoryData.class))).willAnswer(invocation -> {
