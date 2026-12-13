@@ -1,6 +1,10 @@
 package com.foodya.backend.application.usecases.ai;
 
+import com.foodya.backend.application.dto.AiDraftRequest;
+import com.foodya.backend.application.dto.AiDraftResult;
 import com.foodya.backend.application.dto.AiGenerationRequest;
+import com.foodya.backend.application.dto.AiGenerationResult;
+import com.foodya.backend.application.dto.AiRecommendationDraft;
 import com.foodya.backend.application.dto.AiRecommendationItemView;
 import com.foodya.backend.application.dto.MealTypePreference;
 import com.foodya.backend.application.dto.RecommendationIntent;
@@ -15,15 +19,26 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+/**
+ * Grounding contract: the model receives a system instruction separate from the user content,
+ * may only return identifiers from the request's candidate set, and never supplies catalogue
+ * facts. Anything unusable degrades to the deterministic list with MSG-011.
+ */
 class AiGenerationServiceTest {
 
     private AiDraftPort aiDraftPort;
     private AiGenerationService service;
+
+    private final AiRecommendationItemView phoBo =
+            recommendation("Phở Bò", "Quán Phở Sài Gòn", "65000", "2.00");
+    private final AiRecommendationItemView phoGa =
+            recommendation("Phở Gà", "Quán Phở Sài Gòn", "62000", "2.00");
 
     @BeforeEach
     void setUp() {
@@ -32,73 +47,182 @@ class AiGenerationServiceTest {
     }
 
     @Test
-    void nearbyQuerySummarisesRestaurantsWithinRange() {
-        AiRecommendationItemView item = recommendation("Pho Bo", "Pho Chef", "2.00");
-        AiGenerationRequest request = request(intent(true), List.of(item));
+    void systemInstructionIsSeparateFromUserContentAndCarriesTheGroundingRules() {
+        when(aiDraftPort.generateRecommendationDraft(any(AiDraftRequest.class)))
+                .thenReturn(new AiDraftResult(
+                        List.of(new AiRecommendationDraft(phoBo.menuItemId().toString(), "warm bowl")),
+                        "Thử phở bò nhé", 100, 20));
 
-        String summary = service.generateSummary(request);
+        service.generate(request(intent(false), List.of(phoBo)));
 
-        assertThat(summary).isEqualTo("Nearby restaurants within delivery range: Pho Chef (2.00 km)");
+        ArgumentCaptor<AiDraftRequest> captor = ArgumentCaptor.forClass(AiDraftRequest.class);
+        verify(aiDraftPort).generateRecommendationDraft(captor.capture());
+        AiDraftRequest sent = captor.getValue();
+
+        assertThat(sent.userRequest()).isEqualTo("pho for lunch");
+        assertThat(sent.systemInstruction()).isNotBlank();
+        assertThat(sent.systemInstruction().toLowerCase())
+                .contains("must not invent dishes, prices, restaurants or availability")
+                .contains("allergy")
+                .contains("nothing matched")
+                .contains("json");
+        assertThat(sent.candidates())
+                .extracting(AiRecommendationItemView::menuItemId)
+                .containsExactly(phoBo.menuItemId());
     }
 
     @Test
-    void draftTextIsPreferredAndWhitespaceNormalised() {
-        when(aiDraftPort.generateRecommendationDraft(anyString()))
-                .thenReturn("  Pho Bo   is a great   choice \n for today ");
-        AiGenerationRequest request = request(intent(false),
-                List.of(recommendation("Pho Bo", "Pho Chef", "2.00")));
+    void validatedChoicesAreReturnedWithTheModelsAnswer() {
+        when(aiDraftPort.generateRecommendationDraft(any(AiDraftRequest.class)))
+                .thenReturn(new AiDraftResult(
+                        List.of(new AiRecommendationDraft(phoBo.menuItemId().toString(), "warm bowl")),
+                        "  Thử phở bò   nhé ", 100, 20));
 
-        String summary = service.generateSummary(request);
+        AiGenerationResult result = service.generate(request(intent(false), List.of(phoBo, phoGa)));
 
-        assertThat(summary).isEqualTo("Pho Bo is a great choice for today");
+        assertThat(result.fallbackFired()).isFalse();
+        assertThat(result.summary()).isEqualTo("Thử phở bò nhé");
+        assertThat(result.chosen()).hasSize(1);
+        assertThat(result.chosen().get(0).menuItemId()).isEqualTo(phoBo.menuItemId());
+        assertThat(result.chosen().get(0).reason()).isEqualTo("warm bowl");
+        assertThat(result.promptTokens()).isEqualTo(100);
+        assertThat(result.completionTokens()).isEqualTo(20);
+        assertThat(result.latencyMillis()).isGreaterThanOrEqualTo(0L);
     }
 
     @Test
-    void providerFailureFallsBackToCatalogListing() {
-        when(aiDraftPort.generateRecommendationDraft(anyString()))
+    void fabricatedIdentifiersAreDroppedAndValidOnesSurvive() {
+        UUID fabricated = UUID.randomUUID();
+        when(aiDraftPort.generateRecommendationDraft(any(AiDraftRequest.class)))
+                .thenReturn(new AiDraftResult(
+                        List.of(
+                                new AiRecommendationDraft(fabricated.toString(), "invented dish"),
+                                new AiRecommendationDraft(phoBo.menuItemId().toString(), "warm bowl")),
+                        "Two picks", 10, 5));
+
+        AiGenerationResult result = service.generate(request(intent(false), List.of(phoBo, phoGa)));
+
+        assertThat(result.fallbackFired()).isFalse();
+        assertThat(result.chosen())
+                .extracting(choice -> choice.menuItemId())
+                .containsExactly(phoBo.menuItemId());
+    }
+
+    @Test
+    void duplicateIdentifiersAreRemoved() {
+        when(aiDraftPort.generateRecommendationDraft(any(AiDraftRequest.class)))
+                .thenReturn(new AiDraftResult(
+                        List.of(
+                                new AiRecommendationDraft(phoBo.menuItemId().toString(), "first"),
+                                new AiRecommendationDraft(phoBo.menuItemId().toString(), "second")),
+                        "One pick", 10, 5));
+
+        AiGenerationResult result = service.generate(request(intent(false), List.of(phoBo)));
+
+        assertThat(result.chosen()).hasSize(1);
+        assertThat(result.chosen().get(0).reason()).isEqualTo("first");
+    }
+
+    @Test
+    void allFabricatedIdentifiersFallBackToTheDeterministicListWithMsg011() {
+        when(aiDraftPort.generateRecommendationDraft(any(AiDraftRequest.class)))
+                .thenReturn(new AiDraftResult(
+                        List.of(new AiRecommendationDraft(UUID.randomUUID().toString(), "invented dish")),
+                        "Made up answer", 10, 5));
+
+        AiGenerationResult result = service.generate(request(intent(false), List.of(phoBo, phoGa)));
+
+        assertThat(result.fallbackFired()).isTrue();
+        assertThat(result.summary()).isEqualTo("Recommendation unavailable, fallback list returned.");
+        assertThat(result.chosen())
+                .extracting(choice -> choice.menuItemId())
+                .containsExactly(phoBo.menuItemId(), phoGa.menuItemId());
+        assertThat(result.promptTokens()).isEqualTo(10);
+    }
+
+    @Test
+    void providerFailureFallsBackToTheDeterministicListWithMsg011() {
+        when(aiDraftPort.generateRecommendationDraft(any(AiDraftRequest.class)))
                 .thenThrow(new IllegalStateException("provider down"));
-        AiGenerationRequest request = request(intent(false),
-                List.of(recommendation("Pho Bo", "Pho Chef", "2.00")));
 
-        String summary = service.generateSummary(request);
+        AiGenerationResult result = service.generate(request(intent(false), List.of(phoBo, phoGa)));
 
-        assertThat(summary).isEqualTo("Recommended from active internal catalog: Pho Bo @ Pho Chef");
+        assertThat(result.fallbackFired()).isTrue();
+        assertThat(result.summary()).isEqualTo("Recommendation unavailable, fallback list returned.");
+        assertThat(result.chosen()).hasSize(2);
     }
 
     @Test
-    void emptyRecommendationsProduceNoMatchMessageEvenWhenDraftIsBlank() {
-        AiGenerationRequest request = request(intent(false), List.of());
+    void emptyModelOutputFallsBackToTheDeterministicListWithMsg011() {
+        when(aiDraftPort.generateRecommendationDraft(any(AiDraftRequest.class)))
+                .thenReturn(AiDraftResult.empty(0, 0));
 
-        String summary = service.generateSummary(request);
+        AiGenerationResult result = service.generate(request(intent(false), List.of(phoBo)));
 
-        assertThat(summary).isEqualTo(
+        assertThat(result.fallbackFired()).isTrue();
+        assertThat(result.summary()).isEqualTo("Recommendation unavailable, fallback list returned.");
+        assertThat(result.chosen()).hasSize(1);
+    }
+
+    @Test
+    void blankModelReasonFallsBackToTheDeterministicReason() {
+        when(aiDraftPort.generateRecommendationDraft(any(AiDraftRequest.class)))
+                .thenReturn(new AiDraftResult(
+                        List.of(new AiRecommendationDraft(phoBo.menuItemId().toString(), "  ")),
+                        "ok", 0, 0));
+
+        AiGenerationResult result = service.generate(request(intent(false), List.of(phoBo)));
+
+        assertThat(result.chosen().get(0).reason()).isEqualTo(phoBo.reason());
+    }
+
+    @Test
+    void blankAnswerIsComposedFromDatabaseNamesOnly() {
+        when(aiDraftPort.generateRecommendationDraft(any(AiDraftRequest.class)))
+                .thenReturn(new AiDraftResult(
+                        List.of(new AiRecommendationDraft(phoBo.menuItemId().toString(), "warm bowl")),
+                        null, 0, 0));
+
+        AiGenerationResult result = service.generate(request(intent(false), List.of(phoBo)));
+
+        assertThat(result.summary()).isEqualTo(
+                "Recommended from active internal catalog: Phở Bò @ Quán Phở Sài Gòn");
+    }
+
+    @Test
+    void answerAndReasonAreTruncated() {
+        String longAnswer = "x".repeat(600);
+        String longReason = "y".repeat(300);
+        when(aiDraftPort.generateRecommendationDraft(any(AiDraftRequest.class)))
+                .thenReturn(new AiDraftResult(
+                        List.of(new AiRecommendationDraft(phoBo.menuItemId().toString(), longReason)),
+                        longAnswer, 0, 0));
+
+        AiGenerationResult result = service.generate(request(intent(false), List.of(phoBo)));
+
+        assertThat(result.summary()).hasSize(400);
+        assertThat(result.chosen().get(0).reason()).hasSize(160);
+    }
+
+    @Test
+    void nearbyQueryIsAnsweredDeterministicallyWithoutCallingTheModel() {
+        AiGenerationResult result = service.generate(request(intent(true), List.of(phoBo)));
+
+        assertThat(result.summary()).isEqualTo(
+                "Nearby restaurants within delivery range: Quán Phở Sài Gòn (2.00 km)");
+        assertThat(result.fallbackFired()).isFalse();
+        verifyNoInteractions(aiDraftPort);
+    }
+
+    @Test
+    void emptyCandidateSetIsAnsweredHonestlyWithoutCallingTheModel() {
+        AiGenerationResult result = service.generate(request(intent(false), List.of()));
+
+        assertThat(result.summary()).isEqualTo(
                 "No matching menu items were found within active restaurants and shipping distance.");
-    }
-
-    @Test
-    void draftPromptCarriesPromptIntentWeatherCandidatesAndHistory() {
-        when(aiDraftPort.generateRecommendationDraft(anyString())).thenReturn("ok");
-        AiGenerationRequest request = new AiGenerationRequest(
-                "pho for lunch",
-                "Q: earlier | A: answer",
-                "Rain (Slight rain), temp=24.0C",
-                List.of(recommendation("Pho Bo", "Pho Chef", "2.00")),
-                intent(false),
-                new BigDecimal("15"));
-
-        service.generateSummary(request);
-
-        ArgumentCaptor<String> promptCaptor = ArgumentCaptor.forClass(String.class);
-        verify(aiDraftPort).generateRecommendationDraft(promptCaptor.capture());
-        String composedPrompt = promptCaptor.getValue();
-        assertThat(composedPrompt)
-                .contains("User request: pho for lunch")
-                .contains("Recent chat context: Q: earlier | A: answer")
-                .contains("Weather context: Rain (Slight rain), temp=24.0C")
-                .contains("Intent hints: " + intent(false))
-                .contains("Max shipping distance km: 15")
-                .contains("Catalog candidates: Pho Bo @ Pho Chef (distanceKm=2.00, rating=4.50)")
-                .endsWith("Return plain text only, concise summary, internal catalog only.");
+        assertThat(result.chosen()).isEmpty();
+        assertThat(result.fallbackFired()).isFalse();
+        verifyNoInteractions(aiDraftPort);
     }
 
     private AiGenerationRequest request(RecommendationIntent intent, List<AiRecommendationItemView> recommendations) {
@@ -111,15 +235,16 @@ class AiGenerationServiceTest {
                 MealTypePreference.ANY, null, null, null, null);
     }
 
-    private AiRecommendationItemView recommendation(String name, String restaurant, String distanceKm) {
+    private AiRecommendationItemView recommendation(String name, String restaurant, String price, String distanceKm) {
         return new AiRecommendationItemView(
                 UUID.randomUUID(),
                 name,
                 UUID.randomUUID(),
                 restaurant,
-                new BigDecimal("65000"),
+                new BigDecimal(price),
                 new BigDecimal(distanceKm),
                 new BigDecimal("4.50"),
-                "nearby");
+                "nearby",
+                "https://cdn.foodya.test/" + name + ".jpg");
     }
 }
