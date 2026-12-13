@@ -2,7 +2,7 @@ package com.foodya.backend.application.usecases.ai;
 
 import com.foodya.backend.application.dto.AiCatalogVectorHit;
 import com.foodya.backend.application.dto.AiRecommendationItemView;
-import com.foodya.backend.application.dto.AiRetrievalRequest;
+import com.foodya.backend.application.dto.AiRetrievalQuery;
 import com.foodya.backend.application.dto.AiRetrievalResult;
 import com.foodya.backend.application.dto.MealTypePreference;
 import com.foodya.backend.application.dto.RecommendationIntent;
@@ -169,7 +169,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
     }
 
     @Override
-    public AiRetrievalResult retrieve(AiRetrievalRequest request) {
+    public AiRetrievalResult retrieve(AiRetrievalQuery request) {
         String normalizedPrompt = request.prompt().trim();
         List<String> tokens = tokenize(normalizedPrompt);
         RecommendationIntent intent = request.intent();

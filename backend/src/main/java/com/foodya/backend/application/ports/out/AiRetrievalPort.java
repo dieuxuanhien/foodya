@@ -1,6 +1,6 @@
 package com.foodya.backend.application.ports.out;
 
-import com.foodya.backend.application.dto.AiRetrievalRequest;
+import com.foodya.backend.application.dto.AiRetrievalQuery;
 import com.foodya.backend.application.dto.AiRetrievalResult;
 import com.foodya.backend.application.dto.RecommendationIntent;
 
@@ -11,5 +11,5 @@ public interface AiRetrievalPort {
 
     RecommendationIntent parseIntent(String prompt);
 
-    AiRetrievalResult retrieve(AiRetrievalRequest request);
+    AiRetrievalResult retrieve(AiRetrievalQuery request);
 }

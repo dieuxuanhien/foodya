@@ -2,7 +2,7 @@ package com.foodya.backend.application.usecases.ai;
 
 import com.foodya.backend.application.dto.AiCatalogVectorHit;
 import com.foodya.backend.application.dto.AiRecommendationItemView;
-import com.foodya.backend.application.dto.AiRetrievalRequest;
+import com.foodya.backend.application.dto.AiRetrievalQuery;
 import com.foodya.backend.application.dto.AiRetrievalResult;
 import com.foodya.backend.application.dto.RecommendationIntent;
 import com.foodya.backend.application.ports.out.AiCatalogIndexPort;
@@ -77,7 +77,7 @@ class AiIntentRetrievalServiceTest {
 
         String prompt = "toi muon mon tam 50k do lai";
         RecommendationIntent intent = service.parseIntent(prompt);
-        AiRetrievalResult result = service.retrieve(new AiRetrievalRequest(prompt, "none", intent, null, null));
+        AiRetrievalResult result = service.retrieve(new AiRetrievalQuery(prompt, "none", intent, null, null));
 
         assertThat(intent.maxPrice()).isNotNull();
         assertThat(result.recommendations())
@@ -94,7 +94,7 @@ class AiIntentRetrievalServiceTest {
 
         String prompt = "toi muon mon khong cay";
         RecommendationIntent intent = service.parseIntent(prompt);
-        AiRetrievalResult result = service.retrieve(new AiRetrievalRequest(prompt, "none", intent, null, null));
+        AiRetrievalResult result = service.retrieve(new AiRetrievalQuery(prompt, "none", intent, null, null));
 
         assertThat(intent.requireNotSpicy()).isTrue();
         assertThat(result.recommendations())
@@ -120,7 +120,7 @@ class AiIntentRetrievalServiceTest {
         String prompt = "Nha hang nao gan day";
         RecommendationIntent intent = service.parseIntent(prompt);
         AiRetrievalResult result = service.retrieve(
-                new AiRetrievalRequest(prompt, "none", intent, new BigDecimal("10.77"), new BigDecimal("106.70")));
+                new AiRetrievalQuery(prompt, "none", intent, new BigDecimal("10.77"), new BigDecimal("106.70")));
 
         assertThat(intent.nearbyRestaurantQuery()).isTrue();
         assertThat(result.recommendations())
@@ -145,7 +145,7 @@ class AiIntentRetrievalServiceTest {
 
         String prompt = "an gi do";
         RecommendationIntent intent = service.parseIntent(prompt);
-        AiRetrievalResult result = service.retrieve(new AiRetrievalRequest(prompt, "none", intent, null, null));
+        AiRetrievalResult result = service.retrieve(new AiRetrievalQuery(prompt, "none", intent, null, null));
 
         assertThat(result.recommendations())
                 .extracting(AiRecommendationItemView::menuItemName)
