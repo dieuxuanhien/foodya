@@ -186,8 +186,7 @@ public class AiCatalogVectorAdapter implements AiCatalogVectorPort {
             return List.of();
         }
 
-        FilterClause filters = buildFilterClause(query);
-
+        AiCatalogSearchFilterSql.FilterClause filters = AiCatalogSearchFilterSql.build(query);
         if (hasVectorColumn()) {
             String vectorLiteral = toVectorLiteral(query.embedding());
             try {
@@ -270,78 +269,6 @@ public class AiCatalogVectorAdapter implements AiCatalogVectorPort {
         }
     }
 
-    /**
-     * Every filter is emitted as SQL before the caller's ORDER BY. When a filter is absent the
-     * clause is omitted, but the availability and approval invariants are always present for a
-     * customer-facing query.
-     */
-    private static FilterClause buildFilterClause(AiCatalogSearchQuery query) {
-        StringBuilder sql = new StringBuilder();
-        List<Object> params = new ArrayList<>();
-
-        if (query.activeOnly()) {
-            sql.append(" AND mi.is_active = TRUE")
-                    .append(" AND mi.is_available = TRUE")
-                    .append(" AND mi.deleted_at IS NULL")
-                    .append(" AND r.status = 'ACTIVE'");
-        }
-        if (query.approvedOnly()) {
-            sql.append(" AND r.status IN ('ACTIVE', 'APPROVED')");
-        }
-
-        if (!query.h3Cells().isEmpty()) {
-            sql.append(" AND r.h3_index_res9 IN (");
-            appendPlaceholders(sql, query.h3Cells().size());
-            sql.append(')');
-            params.addAll(query.h3Cells());
-        }
-
-        if (query.maxPrice() != null) {
-            sql.append(" AND mi.price <= ?");
-            params.add(query.maxPrice());
-        }
-
-        if (query.minRating() != null) {
-            sql.append(" AND r.avg_rating >= ?");
-            params.add(query.minRating());
-        }
-
-        if (!query.cuisineTypes().isEmpty()) {
-            sql.append(" AND (lower(CAST(mi.metadata AS jsonb) ->> 'cuisine_type') IN (");
-            appendPlaceholders(sql, query.cuisineTypes().size());
-            sql.append(") OR lower(r.cuisine_type) IN (");
-            appendPlaceholders(sql, query.cuisineTypes().size());
-            sql.append("))");
-            params.addAll(query.cuisineTypes());
-            params.addAll(query.cuisineTypes());
-        }
-
-        if (!query.excludedAllergens().isEmpty()) {
-            // Allergens are a positive list. An absent, empty or "unknown" list is unsafe and
-            // is excluded, matching MenuItemMetadata.containsAnyAllergen on the domain side.
-            sql.append(" AND jsonb_typeof(CAST(mi.metadata AS jsonb) -> 'allergens') = 'array'")
-                    .append(" AND jsonb_array_length(CAST(mi.metadata AS jsonb) -> 'allergens') > 0")
-                    .append(" AND NOT EXISTS (")
-                    .append("SELECT 1 FROM jsonb_array_elements_text(")
-                    .append("CAST(mi.metadata AS jsonb) -> 'allergens') AS allergen(value) ")
-                    .append("WHERE lower(allergen.value) = 'unknown' OR lower(allergen.value) IN (");
-            appendPlaceholders(sql, query.excludedAllergens().size());
-            sql.append("))");
-            params.addAll(query.excludedAllergens());
-        }
-
-        return new FilterClause(sql.toString(), params);
-    }
-
-    private static void appendPlaceholders(StringBuilder sql, int count) {
-        for (int i = 0; i < count; i++) {
-            if (i > 0) {
-                sql.append(", ");
-            }
-            sql.append('?');
-        }
-    }
-
     private boolean hasVectorColumn() {
         try {
             Integer count = jdbcTemplate.queryForObject(
@@ -410,8 +337,5 @@ public class AiCatalogVectorAdapter implements AiCatalogVectorPort {
             return 0d;
         }
         return dot / (Math.sqrt(leftNorm) * Math.sqrt(rightNorm));
-    }
-
-    private record FilterClause(String sql, List<Object> params) {
     }
 }

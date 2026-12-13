@@ -271,9 +271,10 @@ public class AppConfig {
 			GeoPort geoPort,
 			WeatherCacheService weatherCacheService,
 			AiEmbeddingPort aiEmbeddingPort,
-			AiCatalogVectorPort aiCatalogVectorPort) {
+			AiCatalogVectorPort aiCatalogVectorPort,
+			AiCatalogLexicalPort aiCatalogLexicalPort) {
 		return new AiIntentRetrievalService(menuItemPort, restaurantPort, systemParameterPort, geoPort,
-				weatherCacheService, aiEmbeddingPort, aiCatalogVectorPort);
+				weatherCacheService, aiEmbeddingPort, aiCatalogVectorPort, aiCatalogLexicalPort);
 	}
 
 	@Bean
