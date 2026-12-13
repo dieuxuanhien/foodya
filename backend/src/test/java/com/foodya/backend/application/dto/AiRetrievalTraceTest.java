@@ -22,7 +22,8 @@ class AiRetrievalTraceTest {
                 true,
                 120,
                 18,
-                850L).toJson();
+                850L,
+                List.of("radius")).toJson();
 
         assertThat(json)
                 .contains("\"request_id\":\"" + requestId + "\"")

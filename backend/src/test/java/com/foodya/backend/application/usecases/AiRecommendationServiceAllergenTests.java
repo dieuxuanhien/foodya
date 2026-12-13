@@ -170,6 +170,7 @@ class AiRecommendationServiceAllergenTests {
 
     private com.foodya.backend.application.dto.AiRetrievalResult retrievalResult() {
         return new com.foodya.backend.application.dto.AiRetrievalResult(
-                List.of(), List.of(), "not available", null, new BigDecimal("15"));
+                List.of(), List.of(), "not available", null, new BigDecimal("15"),
+                com.foodya.backend.application.dto.AiRelaxationTrace.none());
     }
 }

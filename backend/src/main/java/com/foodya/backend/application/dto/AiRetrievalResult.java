@@ -8,6 +8,7 @@ public record AiRetrievalResult(
         List<AiRetrievalCandidate> candidates,
         String weatherSummary,
         String weatherH3IndexRes8,
-        BigDecimal maxShippingDistanceKm
+        BigDecimal maxShippingDistanceKm,
+        AiRelaxationTrace relaxation
 ) {
 }

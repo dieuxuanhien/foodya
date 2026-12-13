@@ -21,6 +21,7 @@ import com.foodya.backend.application.ports.out.AiChatHistoryPort;
 import com.foodya.backend.application.ports.out.AiGenerationPort;
 import com.foodya.backend.application.ports.out.AiRetrievalPort;
 import com.foodya.backend.application.ports.out.UserAccountPort;
+import com.foodya.backend.application.usecases.ai.AiNoMatchMessage;
 import com.foodya.backend.application.usecases.ai.AllergenDisclaimer;
 import com.foodya.backend.application.usecases.ai.AiIntentRetrievalService;
 import com.foodya.backend.domain.value_objects.AllergenConstraint;
@@ -75,14 +76,29 @@ public class AiRecommendationService implements AiRecommendationUseCase, AiRetri
 
         UUID requestId = UUID.randomUUID();
         long generationStarted = System.nanoTime();
-        AiGenerationResult generation = aiGenerationPort.generate(new AiGenerationRequest(
-                normalizedPrompt,
-                conversationContext,
-                result.weatherSummary(),
-                result.recommendations(),
-                intent,
-                result.maxShippingDistanceKm(),
-                excludedAllergens));
+        boolean ladderExhausted = result.relaxation() != null && result.relaxation().exhausted();
+        AiGenerationResult generation;
+        if (ladderExhausted) {
+            // The model is never called with an empty candidate set — that is the situation in
+            // which it invents a plausible dish. The deterministic no-match message names the
+            // constraint that excluded everything.
+            generation = new AiGenerationResult(
+                    AiNoMatchMessage.forRequest(normalizedPrompt, result.relaxation()),
+                    List.of(),
+                    false,
+                    0,
+                    0,
+                    0L);
+        } else {
+            generation = aiGenerationPort.generate(new AiGenerationRequest(
+                    normalizedPrompt,
+                    conversationContext,
+                    result.weatherSummary(),
+                    result.recommendations(),
+                    intent,
+                    result.maxShippingDistanceKm(),
+                    excludedAllergens));
+        }
         long generationLatencyMillis = generation.latencyMillis() > 0
                 ? generation.latencyMillis()
                 : Math.max(0L, (System.nanoTime() - generationStarted) / 1_000_000L);
@@ -108,7 +124,8 @@ public class AiRecommendationService implements AiRecommendationUseCase, AiRetri
                 generation.fallbackFired(),
                 generation.promptTokens(),
                 generation.completionTokens(),
-                generationLatencyMillis).toJson());
+                generationLatencyMillis,
+                result.relaxation() == null ? List.of() : result.relaxation().steps()).toJson());
         AiChatHistoryData saved = aiChatHistoryPort.save(history);
 
         return new AiChatResponseView(
