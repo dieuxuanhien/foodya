@@ -63,14 +63,15 @@ public class AiCatalogVectorAdapter implements AiCatalogVectorPort {
             for (AiCatalogChunkDocument chunk : chunks) {
                 jdbcTemplate.update(
                         """
-                        INSERT INTO ai_catalog_chunks (id, menu_item_id, restaurant_id, chunk_text, chunk_metadata, embedding_text)
-                        VALUES (?, ?, ?, ?, ?, ?)
+                        INSERT INTO ai_catalog_chunks (id, menu_item_id, restaurant_id, chunk_text, chunk_metadata, content_hash, embedding_text)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
                         """,
                         UUID.randomUUID(),
                         chunk.menuItemId(),
                         chunk.restaurantId(),
                         chunk.chunkText(),
                         chunk.metadataJson(),
+                        chunk.contentHash(),
                         toVectorLiteral(chunk.embedding())
                 );
             }
@@ -91,6 +92,83 @@ public class AiCatalogVectorAdapter implements AiCatalogVectorPort {
             }
         } catch (DataAccessException ex) {
             // Keep AI chat flow resilient; fallback logic in service will continue without vector retrieval.
+        }
+    }
+
+    @Override
+    public java.util.Map<UUID, String> findContentHashes() {
+        if (!isReady()) {
+            return java.util.Map.of();
+        }
+        try {
+            return jdbcTemplate.query(
+                    "SELECT menu_item_id, content_hash FROM ai_catalog_chunks WHERE content_hash IS NOT NULL",
+                    rs -> {
+                        java.util.Map<UUID, String> hashes = new java.util.HashMap<>();
+                        while (rs.next()) {
+                            hashes.put(UUID.fromString(rs.getString("menu_item_id")), rs.getString("content_hash"));
+                        }
+                        return hashes;
+                    }
+            );
+        } catch (DataAccessException ex) {
+            return java.util.Map.of();
+        }
+    }
+
+    @Override
+    @Transactional
+    public void upsertChunks(List<AiCatalogChunkDocument> chunks) {
+        if (!isReady() || chunks == null || chunks.isEmpty()) {
+            return;
+        }
+        try {
+            for (AiCatalogChunkDocument chunk : chunks) {
+                int updated = jdbcTemplate.update(
+                        """
+                        UPDATE ai_catalog_chunks
+                        SET chunk_text = ?, chunk_metadata = ?, content_hash = ?, embedding_text = ?,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE menu_item_id = ?
+                        """,
+                        chunk.chunkText(),
+                        chunk.metadataJson(),
+                        chunk.contentHash(),
+                        toVectorLiteral(chunk.embedding()),
+                        chunk.menuItemId()
+                );
+                if (updated == 0) {
+                    jdbcTemplate.update(
+                            """
+                            INSERT INTO ai_catalog_chunks (id, menu_item_id, restaurant_id, chunk_text, chunk_metadata, content_hash, embedding_text)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            UUID.randomUUID(),
+                            chunk.menuItemId(),
+                            chunk.restaurantId(),
+                            chunk.chunkText(),
+                            chunk.metadataJson(),
+                            chunk.contentHash(),
+                            toVectorLiteral(chunk.embedding())
+                    );
+                }
+            }
+
+            if (hasVectorColumn()) {
+                for (AiCatalogChunkDocument chunk : chunks) {
+                    jdbcTemplate.update(
+                            """
+                            UPDATE ai_catalog_chunks
+                            SET embedding = CAST(? AS vector), updated_at = CURRENT_TIMESTAMP
+                            WHERE menu_item_id = ?
+                            """,
+                            toVectorLiteral(chunk.embedding()),
+                            chunk.menuItemId()
+                    );
+                }
+            }
+        } catch (DataAccessException ex) {
+            // Keep the AI chat flow resilient; retrieval degrades to the deterministic path.
         }
     }
 

@@ -6,6 +6,8 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.UUID;
 
+import com.foodya.backend.domain.value_objects.MenuItemMetadata;
+
 /**
  * DOMAIN ENTITY: MenuItem
  *
@@ -39,6 +41,16 @@ public class MenuItem {
     private OffsetDateTime createdAt;
 
     private OffsetDateTime updatedAt;
+
+    private MenuItemMetadata metadata;
+
+    public MenuItemMetadata getMetadata() {
+        return metadata;
+    }
+
+    public void setMetadata(MenuItemMetadata metadata) {
+        this.metadata = metadata;
+    }
 
     public UUID getId() {
         return id;

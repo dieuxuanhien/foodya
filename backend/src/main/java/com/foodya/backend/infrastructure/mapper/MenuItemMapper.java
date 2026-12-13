@@ -1,11 +1,15 @@
 package com.foodya.backend.infrastructure.mapper;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.foodya.backend.domain.entities.MenuItem;
+import com.foodya.backend.domain.value_objects.MenuItemMetadata;
 import com.foodya.backend.infrastructure.persistence.models.MenuItemPersistenceModel;
 import org.springframework.stereotype.Component;
 
 @Component
 public class MenuItemMapper {
+
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
     public MenuItem toDomain(MenuItemPersistenceModel model) {
         if (model == null) {
@@ -26,6 +30,7 @@ public class MenuItemMapper {
         domain.setDeletedAt(model.getDeletedAt());
         domain.setCreatedAt(model.getCreatedAt());
         domain.setUpdatedAt(model.getUpdatedAt());
+        domain.setMetadata(toMetadata(model.getMetadata()));
         return domain;
     }
 
@@ -48,6 +53,30 @@ public class MenuItemMapper {
         model.setDeletedAt(domain.getDeletedAt());
         model.setCreatedAt(domain.getCreatedAt());
         model.setUpdatedAt(domain.getUpdatedAt());
+        model.setMetadata(toJson(domain.getMetadata()));
         return model;
+    }
+
+    private MenuItemMetadata toMetadata(String json) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
+        try {
+            return OBJECT_MAPPER.readValue(json, MenuItemMetadata.class);
+        } catch (Exception ex) {
+            // Malformed metadata must not break catalog reads; retrieval treats it as absent.
+            return null;
+        }
+    }
+
+    private String toJson(MenuItemMetadata metadata) {
+        if (metadata == null) {
+            return null;
+        }
+        try {
+            return OBJECT_MAPPER.writeValueAsString(metadata);
+        } catch (Exception ex) {
+            return null;
+        }
     }
 }
