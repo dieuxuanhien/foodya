@@ -75,7 +75,11 @@ final class AiCatalogSearchFilterSql {
             params.addAll(query.excludedAllergens());
         }
 
-        return new FilterClause(sql.toString(), params);
+        // Clause is a plain string, not a text block, so the trailing newline survives and the
+        // fragment glues onto surrounding SQL as " AND ...", never "?ORDER BY" — a Java text
+        // block drops its final newline, which concatenated this clause directly onto the next
+        // keyword and broke every adapter query under Postgres (caught by the rag-eval run).
+        return new FilterClause(sql.toString().trim() + " ", params);
     }
 
     private static void appendPlaceholders(StringBuilder sql, int count) {
