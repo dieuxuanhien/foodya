@@ -7,7 +7,6 @@ import com.foodya.backend.application.dto.AiRetrievalResult;
 import com.foodya.backend.application.dto.MealTypePreference;
 import com.foodya.backend.application.dto.RecommendationIntent;
 import com.foodya.backend.application.dto.WeatherData;
-import com.foodya.backend.application.ports.out.AiCatalogIndexPort;
 import com.foodya.backend.application.ports.out.AiCatalogVectorPort;
 import com.foodya.backend.application.ports.out.AiEmbeddingPort;
 import com.foodya.backend.application.ports.out.AiRetrievalPort;
@@ -81,7 +80,6 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
     private final WeatherCacheService weatherCacheService;
     private final AiEmbeddingPort aiEmbeddingPort;
     private final AiCatalogVectorPort aiCatalogVectorPort;
-    private final AiCatalogIndexPort aiCatalogIndexPort;
 
     public AiIntentRetrievalService(MenuItemPort menuItemPort,
                                     RestaurantPort restaurantPort,
@@ -89,8 +87,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                                     GeoPort geoPort,
                                     WeatherCacheService weatherCacheService,
                                     AiEmbeddingPort aiEmbeddingPort,
-                                    AiCatalogVectorPort aiCatalogVectorPort,
-                                    AiCatalogIndexPort aiCatalogIndexPort) {
+                                    AiCatalogVectorPort aiCatalogVectorPort) {
         this.menuItemPort = menuItemPort;
         this.restaurantPort = restaurantPort;
         this.systemParameterPort = systemParameterPort;
@@ -98,7 +95,6 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         this.weatherCacheService = weatherCacheService;
         this.aiEmbeddingPort = aiEmbeddingPort;
         this.aiCatalogVectorPort = aiCatalogVectorPort;
-        this.aiCatalogIndexPort = aiCatalogIndexPort;
     }
 
     @Override
@@ -486,7 +482,6 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         }
 
         try {
-            aiCatalogIndexPort.ensureSnapshot(activeRestaurants, activeMenuItemsById);
             String queryText = prompt + "\nConversation: " + conversationContext;
             List<Double> queryEmbedding = aiEmbeddingPort.embedText(queryText);
             if (queryEmbedding.isEmpty()) {

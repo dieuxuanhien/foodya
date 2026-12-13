@@ -36,7 +36,6 @@ class AiRecommendationServiceRetrievalTests {
 
     private com.foodya.backend.application.ports.out.AiEmbeddingPort aiEmbeddingPort;
     private com.foodya.backend.application.ports.out.AiCatalogVectorPort aiCatalogVectorPort;
-    private com.foodya.backend.application.ports.out.AiCatalogIndexPort aiCatalogIndexPort;
     private com.foodya.backend.application.ports.out.MenuItemPort menuItemPort;
     private com.foodya.backend.application.ports.out.RestaurantPort restaurantPort;
     private com.foodya.backend.application.ports.out.UserAccountPort userAccountPort;
@@ -53,7 +52,6 @@ class AiRecommendationServiceRetrievalTests {
     void setUp() {
         aiEmbeddingPort = mock(com.foodya.backend.application.ports.out.AiEmbeddingPort.class);
         aiCatalogVectorPort = mock(com.foodya.backend.application.ports.out.AiCatalogVectorPort.class);
-        aiCatalogIndexPort = mock(com.foodya.backend.application.ports.out.AiCatalogIndexPort.class);
         menuItemPort = mock(com.foodya.backend.application.ports.out.MenuItemPort.class);
         restaurantPort = mock(com.foodya.backend.application.ports.out.RestaurantPort.class);
         userAccountPort = mock(com.foodya.backend.application.ports.out.UserAccountPort.class);
@@ -79,8 +77,7 @@ class AiRecommendationServiceRetrievalTests {
                 geoPort,
                 weatherCacheService,
                 aiEmbeddingPort,
-                aiCatalogVectorPort,
-                aiCatalogIndexPort);
+                aiCatalogVectorPort);
         service = new AiRecommendationService(
                 retrieval,
                 aiGenerationPort,
