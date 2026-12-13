@@ -1,6 +1,7 @@
 package com.foodya.backend.application.ports.out;
 
 import com.foodya.backend.application.dto.AiCatalogChunkDocument;
+import com.foodya.backend.application.dto.AiCatalogSearchQuery;
 import com.foodya.backend.application.dto.AiCatalogVectorHit;
 
 import java.util.List;
@@ -27,5 +28,11 @@ public interface AiCatalogVectorPort {
      */
     void upsertChunks(List<AiCatalogChunkDocument> chunks);
 
-    List<AiCatalogVectorHit> searchByEmbedding(List<Double> queryEmbedding, int topK);
+    /**
+     * Similarity search constrained by every filter on the query. The filters are applied by
+     * the database before vector ordering; there is deliberately no method that accepts a
+     * bare result count, so no caller can retrieve across an inactive, unavailable or
+     * unapproved catalog.
+     */
+    List<AiCatalogVectorHit> search(AiCatalogSearchQuery query);
 }

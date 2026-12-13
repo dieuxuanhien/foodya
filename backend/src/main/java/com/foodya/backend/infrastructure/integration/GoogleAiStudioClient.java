@@ -1,5 +1,6 @@
 package com.foodya.backend.infrastructure.integration;
 
+import com.foodya.backend.application.ports.out.AiEmbeddingTaskType;
 import com.foodya.backend.infrastructure.config.ApiSecretsProvider;
 import com.foodya.backend.application.constants.IntegrationKeyCatalog;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -57,14 +58,13 @@ public class GoogleAiStudioClient {
                 .body(String.class);
     }
 
-        public List<Double> embedText(String text) {
+        public List<Double> embedText(String text, AiEmbeddingTaskType taskType) {
                 String apiKey = apiSecretsProvider.get(IntegrationKeyCatalog.GOOGLE_AI_STUDIO_API_KEY)
                                 .orElseThrow(() -> new IllegalStateException("Missing Google AI Studio API key"));
 
-                Map<String, Object> payload = Map.of(
-                                "model", "models/" + EMBEDDING_MODEL,
-                                "content", Map.of("parts", new Object[]{Map.of("text", text)})
-                );
+                // Gemini embedContent: the field is `taskType`; allowed retrieval values are
+                // RETRIEVAL_QUERY (the search text) and RETRIEVAL_DOCUMENT (the indexed text).
+                Map<String, Object> payload = buildEmbeddingPayload(text, taskType);
 
                 String raw = restClient.post()
                                 .uri(uriBuilder -> uriBuilder
@@ -94,18 +94,36 @@ public class GoogleAiStudioClient {
                 }
         }
 
+        static Map<String, Object> buildEmbeddingPayload(String text, AiEmbeddingTaskType taskType) {
+                return Map.of(
+                                "model", "models/" + EMBEDDING_MODEL,
+                                "content", Map.of("parts", new Object[]{Map.of("text", text)}),
+                                "taskType", toProviderTaskType(taskType)
+                );
+        }
+
+        static String toProviderTaskType(AiEmbeddingTaskType taskType) {
+                if (taskType == null) {
+                        return "RETRIEVAL_DOCUMENT";
+                }
+                return switch (taskType) {
+                        case DOCUMENT -> "RETRIEVAL_DOCUMENT";
+                        case QUERY -> "RETRIEVAL_QUERY";
+                };
+        }
+
         /**
          * Batch embedding: one provider call per batch of texts, bounded in-flight requests.
          * Gemini's batchEmbedContents endpoint accepts up to 100 texts per request; a bounded
          * pool of concurrent requests keeps a large catalog from hammering the provider while
          * never falling back to one call per item in sequence.
          */
-        public List<List<Double>> embedTexts(List<String> texts) {
+        public List<List<Double>> embedTexts(List<String> texts, AiEmbeddingTaskType taskType) {
                 if (texts == null || texts.isEmpty()) {
                         return List.of();
                 }
                 if (texts.size() == 1) {
-                        List<Double> single = embedText(texts.get(0));
+                        List<Double> single = embedText(texts.get(0), taskType);
                         return single.isEmpty() ? List.of() : List.of(single);
                 }
 
@@ -115,7 +133,7 @@ public class GoogleAiStudioClient {
                 try {
                         List<Future<List<List<Double>>>> futures = new ArrayList<>(batches.size());
                         for (List<String> batch : batches) {
-                                futures.add(executor.submit(() -> embedBatch(batch)));
+                                futures.add(executor.submit(() -> embedBatch(batch, taskType)));
                         }
                         List<List<Double>> result = new ArrayList<>(texts.size());
                         for (Future<List<List<Double>>> future : futures) {
@@ -132,14 +150,16 @@ public class GoogleAiStudioClient {
                 }
         }
 
-        private List<List<Double>> embedBatch(List<String> texts) {
+        private List<List<Double>> embedBatch(List<String> texts, AiEmbeddingTaskType taskType) {
                 String apiKey = apiSecretsProvider.get(IntegrationKeyCatalog.GOOGLE_AI_STUDIO_API_KEY)
                                 .orElseThrow(() -> new IllegalStateException("Missing Google AI Studio API key"));
 
+                String providerTaskType = toProviderTaskType(taskType);
                 Object[] requests = texts.stream()
                                 .map(text -> Map.of(
                                                 "model", "models/" + EMBEDDING_MODEL,
-                                                "content", Map.of("parts", new Object[]{Map.of("text", text)})))
+                                                "content", Map.of("parts", new Object[]{Map.of("text", text)}),
+                                                "taskType", providerTaskType))
                                 .toArray();
 
                 Map<String, Object> payload = Map.of("requests", Objects.requireNonNull(requests));

@@ -5,6 +5,7 @@ import com.foodya.backend.application.dto.AiCatalogChunkDocument;
 import com.foodya.backend.application.ports.out.AiCatalogIndexPort;
 import com.foodya.backend.application.ports.out.AiCatalogVectorPort;
 import com.foodya.backend.application.ports.out.AiEmbeddingPort;
+import com.foodya.backend.application.ports.out.AiEmbeddingTaskType;
 import com.foodya.backend.application.ports.out.MenuItemPort;
 import com.foodya.backend.application.ports.out.RestaurantPort;
 import com.foodya.backend.domain.entities.MenuItem;
@@ -84,7 +85,8 @@ public class AiCatalogIndexService implements AiCatalogIndexPort {
         }
 
         List<List<Double>> embeddings = aiEmbeddingPort.embedTexts(
-                changed.stream().map(chunk -> chunk.chunkText).toList());
+                changed.stream().map(chunk -> chunk.chunkText).toList(),
+                AiEmbeddingTaskType.DOCUMENT);
         List<AiCatalogChunkDocument> chunks = new ArrayList<>(changed.size());
         for (int index = 0; index < changed.size(); index++) {
             List<Double> embedding = index < embeddings.size() ? embeddings.get(index) : List.of();

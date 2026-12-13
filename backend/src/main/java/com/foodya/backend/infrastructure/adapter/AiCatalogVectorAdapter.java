@@ -1,8 +1,11 @@
 package com.foodya.backend.infrastructure.adapter;
 
 import com.foodya.backend.application.dto.AiCatalogChunkDocument;
+import com.foodya.backend.application.dto.AiCatalogSearchQuery;
 import com.foodya.backend.application.dto.AiCatalogVectorHit;
 import com.foodya.backend.application.ports.out.AiCatalogVectorPort;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -11,11 +14,13 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @Component
 public class AiCatalogVectorAdapter implements AiCatalogVectorPort {
 
+    private static final Logger LOG = LoggerFactory.getLogger(AiCatalogVectorAdapter.class);
     private static final String TABLE_NAME = "ai_catalog_chunks";
 
     private final JdbcTemplate jdbcTemplate;
@@ -96,15 +101,15 @@ public class AiCatalogVectorAdapter implements AiCatalogVectorPort {
     }
 
     @Override
-    public java.util.Map<UUID, String> findContentHashes() {
+    public Map<UUID, String> findContentHashes() {
         if (!isReady()) {
-            return java.util.Map.of();
+            return Map.of();
         }
         try {
             return jdbcTemplate.query(
                     "SELECT menu_item_id, content_hash FROM ai_catalog_chunks WHERE content_hash IS NOT NULL",
                     rs -> {
-                        java.util.Map<UUID, String> hashes = new java.util.HashMap<>();
+                        Map<UUID, String> hashes = new java.util.HashMap<>();
                         while (rs.next()) {
                             hashes.put(UUID.fromString(rs.getString("menu_item_id")), rs.getString("content_hash"));
                         }
@@ -112,7 +117,7 @@ public class AiCatalogVectorAdapter implements AiCatalogVectorPort {
                     }
             );
         } catch (DataAccessException ex) {
-            return java.util.Map.of();
+            return Map.of();
         }
     }
 
@@ -173,63 +178,167 @@ public class AiCatalogVectorAdapter implements AiCatalogVectorPort {
     }
 
     @Override
-    public List<AiCatalogVectorHit> searchByEmbedding(List<Double> queryEmbedding, int topK) {
-        if (!isReady() || queryEmbedding == null || queryEmbedding.isEmpty()) {
+    public List<AiCatalogVectorHit> search(AiCatalogSearchQuery query) {
+        if (query == null || query.embedding() == null || query.embedding().isEmpty()) {
+            return List.of();
+        }
+        if (!isReady()) {
             return List.of();
         }
 
+        FilterClause filters = buildFilterClause(query);
+
         if (hasVectorColumn()) {
-            String vectorLiteral = toVectorLiteral(queryEmbedding);
+            String vectorLiteral = toVectorLiteral(query.embedding());
             try {
-                return jdbcTemplate.query(
-                        """
-                        SELECT menu_item_id,
-                               restaurant_id,
-                               chunk_text,
-                               1 - (embedding <=> CAST(? AS vector)) AS similarity
-                        FROM ai_catalog_chunks
-                        ORDER BY embedding <=> CAST(? AS vector)
+                String sql = """
+                        SELECT c.menu_item_id,
+                               c.restaurant_id,
+                               c.chunk_text,
+                               1 - (c.embedding <=> CAST(? AS vector)) AS similarity
+                        FROM ai_catalog_chunks c
+                        JOIN menu_items mi ON mi.id = c.menu_item_id
+                        JOIN restaurants r ON r.id = c.restaurant_id
+                        WHERE 1 = 1
+                        """ + filters.sql() + """
+                        ORDER BY c.embedding <=> CAST(? AS vector)
                         LIMIT ?
-                        """,
+                        """;
+
+                List<Object> params = new ArrayList<>(filters.params().size() + 3);
+                params.add(vectorLiteral);
+                params.addAll(filters.params());
+                params.add(vectorLiteral);
+                params.add(query.limit());
+
+                return jdbcTemplate.query(
+                        sql,
                         (rs, rowNum) -> new AiCatalogVectorHit(
                                 UUID.fromString(rs.getString("menu_item_id")),
                                 UUID.fromString(rs.getString("restaurant_id")),
                                 rs.getString("chunk_text"),
                                 rs.getDouble("similarity")
                         ),
-                        vectorLiteral,
-                        vectorLiteral,
-                        topK
+                        params.toArray()
                 );
             } catch (DataAccessException ex) {
-                // fall through to Java cosine fallback
+                LOG.warn("Vector similarity query failed; using the in-memory cosine fallback "
+                        + "(degraded retrieval): {}", ex.getMessage());
             }
+        } else {
+            LOG.warn("pgvector 'embedding' column is absent; using the in-memory cosine fallback "
+                    + "(degraded retrieval). Run the pgvector migration to restore exact vector search.");
         }
 
+        // The fallback still applies every filter in SQL; only the similarity ordering moves
+        // into Java. It is loud on purpose: silently masking the missing index is what let a
+        // misconfigured ivfflat index ship unnoticed.
         try {
+            String sql = """
+                    SELECT c.menu_item_id,
+                           c.restaurant_id,
+                           c.chunk_text,
+                           c.embedding_text
+                    FROM ai_catalog_chunks c
+                    JOIN menu_items mi ON mi.id = c.menu_item_id
+                    JOIN restaurants r ON r.id = c.restaurant_id
+                    WHERE 1 = 1
+                    """ + filters.sql();
+
             List<AiCatalogVectorHit> scored = jdbcTemplate.query(
-                    """
-                    SELECT menu_item_id, restaurant_id, chunk_text, embedding_text
-                    FROM ai_catalog_chunks
-                    """,
+                    sql,
                     (rs, rowNum) -> {
                         List<Double> rowEmbedding = parseVectorLiteral(rs.getString("embedding_text"));
-                        double similarity = cosineSimilarity(queryEmbedding, rowEmbedding);
                         return new AiCatalogVectorHit(
                                 UUID.fromString(rs.getString("menu_item_id")),
                                 UUID.fromString(rs.getString("restaurant_id")),
                                 rs.getString("chunk_text"),
-                                similarity
+                                cosineSimilarity(query.embedding(), rowEmbedding)
                         );
-                    }
+                    },
+                    filters.params().toArray()
             );
 
             return scored.stream()
                     .sorted(Comparator.comparingDouble(AiCatalogVectorHit::similarity).reversed())
-                    .limit(topK)
+                    .limit(query.limit())
                     .toList();
         } catch (DataAccessException ex) {
+            LOG.warn("In-memory cosine fallback failed; returning no vector candidates: {}",
+                    ex.getMessage());
             return List.of();
+        }
+    }
+
+    /**
+     * Every filter is emitted as SQL before the caller's ORDER BY. When a filter is absent the
+     * clause is omitted, but the availability and approval invariants are always present for a
+     * customer-facing query.
+     */
+    private static FilterClause buildFilterClause(AiCatalogSearchQuery query) {
+        StringBuilder sql = new StringBuilder();
+        List<Object> params = new ArrayList<>();
+
+        if (query.activeOnly()) {
+            sql.append(" AND mi.is_active = TRUE")
+                    .append(" AND mi.is_available = TRUE")
+                    .append(" AND mi.deleted_at IS NULL")
+                    .append(" AND r.status = 'ACTIVE'");
+        }
+        if (query.approvedOnly()) {
+            sql.append(" AND r.status IN ('ACTIVE', 'APPROVED')");
+        }
+
+        if (!query.h3Cells().isEmpty()) {
+            sql.append(" AND r.h3_index_res9 IN (");
+            appendPlaceholders(sql, query.h3Cells().size());
+            sql.append(')');
+            params.addAll(query.h3Cells());
+        }
+
+        if (query.maxPrice() != null) {
+            sql.append(" AND mi.price <= ?");
+            params.add(query.maxPrice());
+        }
+
+        if (query.minRating() != null) {
+            sql.append(" AND r.avg_rating >= ?");
+            params.add(query.minRating());
+        }
+
+        if (!query.cuisineTypes().isEmpty()) {
+            sql.append(" AND (lower(CAST(mi.metadata AS jsonb) ->> 'cuisine_type') IN (");
+            appendPlaceholders(sql, query.cuisineTypes().size());
+            sql.append(") OR lower(r.cuisine_type) IN (");
+            appendPlaceholders(sql, query.cuisineTypes().size());
+            sql.append("))");
+            params.addAll(query.cuisineTypes());
+            params.addAll(query.cuisineTypes());
+        }
+
+        if (!query.excludedAllergens().isEmpty()) {
+            // Allergens are a positive list. An absent, empty or "unknown" list is unsafe and
+            // is excluded, matching MenuItemMetadata.containsAnyAllergen on the domain side.
+            sql.append(" AND jsonb_typeof(CAST(mi.metadata AS jsonb) -> 'allergens') = 'array'")
+                    .append(" AND jsonb_array_length(CAST(mi.metadata AS jsonb) -> 'allergens') > 0")
+                    .append(" AND NOT EXISTS (")
+                    .append("SELECT 1 FROM jsonb_array_elements_text(")
+                    .append("CAST(mi.metadata AS jsonb) -> 'allergens') AS allergen(value) ")
+                    .append("WHERE lower(allergen.value) = 'unknown' OR lower(allergen.value) IN (");
+            appendPlaceholders(sql, query.excludedAllergens().size());
+            sql.append("))");
+            params.addAll(query.excludedAllergens());
+        }
+
+        return new FilterClause(sql.toString(), params);
+    }
+
+    private static void appendPlaceholders(StringBuilder sql, int count) {
+        for (int i = 0; i < count; i++) {
+            if (i > 0) {
+                sql.append(", ");
+            }
+            sql.append('?');
         }
     }
 
@@ -303,4 +412,6 @@ public class AiCatalogVectorAdapter implements AiCatalogVectorPort {
         return dot / (Math.sqrt(leftNorm) * Math.sqrt(rightNorm));
     }
 
+    private record FilterClause(String sql, List<Object> params) {
+    }
 }

@@ -1,5 +1,6 @@
 package com.foodya.backend.application.usecases.ai;
 
+import com.foodya.backend.application.dto.AiCatalogSearchQuery;
 import com.foodya.backend.application.dto.AiCatalogVectorHit;
 import com.foodya.backend.application.dto.AiRecommendationItemView;
 import com.foodya.backend.application.dto.AiRetrievalQuery;
@@ -7,6 +8,7 @@ import com.foodya.backend.application.dto.AiRetrievalResult;
 import com.foodya.backend.application.dto.RecommendationIntent;
 import com.foodya.backend.application.ports.out.AiCatalogVectorPort;
 import com.foodya.backend.application.ports.out.AiEmbeddingPort;
+import com.foodya.backend.application.ports.out.AiEmbeddingTaskType;
 import com.foodya.backend.application.ports.out.GeoPort;
 import com.foodya.backend.application.ports.out.MenuItemPort;
 import com.foodya.backend.application.ports.out.RestaurantPort;
@@ -132,9 +134,8 @@ class AiIntentRetrievalServiceTest {
         MenuItem second = availableItem(restaurant, "Banh Xeo", "50000");
         givenActiveCatalog(restaurant, first, second);
         when(aiCatalogVectorPort.isReady()).thenReturn(true);
-        when(aiEmbeddingPort.embedText(anyString())).thenReturn(List.of(1.0));
-        when(aiCatalogVectorPort.searchByEmbedding(org.mockito.ArgumentMatchers.anyList(),
-                org.mockito.ArgumentMatchers.anyInt()))
+        when(aiEmbeddingPort.embedText(anyString(), org.mockito.ArgumentMatchers.any())).thenReturn(List.of(1.0));
+        when(aiCatalogVectorPort.search(org.mockito.ArgumentMatchers.any(AiCatalogSearchQuery.class)))
                 .thenReturn(List.of(
                         new AiCatalogVectorHit(second.getId(), restaurant.getId(), "chunk", 0.95),
                         new AiCatalogVectorHit(first.getId(), restaurant.getId(), "chunk", 0.10)));
@@ -146,6 +147,61 @@ class AiIntentRetrievalServiceTest {
         assertThat(result.recommendations())
                 .extracting(AiRecommendationItemView::menuItemName)
                 .containsExactly("Banh Xeo", "Com Tam");
+    }
+
+    @Test
+    void vectorSearchCarriesTheIntentFiltersOnTheRetrievalQuery() {
+        Restaurant restaurant = activeRestaurant("Vector Kitchen", "10.7700000", "106.7000000");
+        MenuItem first = availableItem(restaurant, "Com Tam", "45000");
+        MenuItem second = availableItem(restaurant, "Banh Xeo", "50000");
+        givenActiveCatalog(restaurant, first, second);
+        when(aiCatalogVectorPort.isReady()).thenReturn(true);
+        when(geoPort.h3KRingRes9(anyDouble(), anyDouble(), anyDouble())).thenReturn(java.util.Set.of("cell-a"));
+        when(geoPort.haversineKm(anyDouble(), anyDouble(), anyDouble(), anyDouble()))
+                .thenReturn(new BigDecimal("2.00"));
+        when(aiEmbeddingPort.embedText(anyString(), org.mockito.ArgumentMatchers.eq(AiEmbeddingTaskType.QUERY)))
+                .thenReturn(List.of(1.0));
+        when(aiCatalogVectorPort.search(org.mockito.ArgumentMatchers.any(AiCatalogSearchQuery.class)))
+                .thenReturn(List.of());
+
+        String prompt = "an gi do duoi 50k rating tu 4.0";
+        RecommendationIntent intent = service.parseIntent(prompt);
+        service.retrieve(new AiRetrievalQuery(prompt, "none", intent, new BigDecimal("10.77"), new BigDecimal("106.70")));
+
+        org.mockito.ArgumentCaptor<AiCatalogSearchQuery> captor =
+                org.mockito.ArgumentCaptor.forClass(AiCatalogSearchQuery.class);
+        org.mockito.Mockito.verify(aiCatalogVectorPort).search(captor.capture());
+        AiCatalogSearchQuery query = captor.getValue();
+        assertThat(query.limit()).isEqualTo(40);
+        assertThat(query.activeOnly()).isTrue();
+        assertThat(query.approvedOnly()).isTrue();
+        assertThat(query.maxPrice()).isNotNull();
+        assertThat(query.minRating()).isNotNull();
+        assertThat(query.embedding()).containsExactly(1.0);
+        // delivery radius cells are derived from the customer location
+        assertThat(query.h3Cells()).isNotEmpty();
+    }
+
+    @Test
+    void queryEmbeddingUsesTheCurrentTurnWithoutConversationHistory() {
+        Restaurant restaurant = activeRestaurant("Vector Kitchen", "10.7700000", "106.7000000");
+        MenuItem first = availableItem(restaurant, "Com Tam", "45000");
+        givenActiveCatalog(restaurant, first);
+        when(aiCatalogVectorPort.isReady()).thenReturn(true);
+        when(aiEmbeddingPort.embedText(anyString(), org.mockito.ArgumentMatchers.eq(AiEmbeddingTaskType.QUERY)))
+                .thenReturn(List.of(1.0));
+        when(aiCatalogVectorPort.search(org.mockito.ArgumentMatchers.any(AiCatalogSearchQuery.class)))
+                .thenReturn(List.of());
+
+        String prompt = "mon nao re";
+        RecommendationIntent intent = service.parseIntent(prompt);
+        service.retrieve(new AiRetrievalQuery(prompt, "Q: old turn | A: old answer", intent, null, null));
+
+        org.mockito.ArgumentCaptor<String> textCaptor = org.mockito.ArgumentCaptor.forClass(String.class);
+        org.mockito.Mockito.verify(aiEmbeddingPort).embedText(textCaptor.capture(),
+                org.mockito.ArgumentMatchers.eq(AiEmbeddingTaskType.QUERY));
+        assertThat(textCaptor.getValue()).isEqualTo(prompt);
+        assertThat(textCaptor.getValue()).doesNotContain("old turn");
     }
 
     private void givenActiveCatalog(Object... entries) {

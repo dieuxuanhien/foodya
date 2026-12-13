@@ -1,6 +1,7 @@
 package com.foodya.backend.infrastructure.adapter.integration;
 
 import com.foodya.backend.application.ports.out.AiEmbeddingPort;
+import com.foodya.backend.application.ports.out.AiEmbeddingTaskType;
 import com.foodya.backend.infrastructure.integration.GoogleAiStudioClient;
 import org.springframework.stereotype.Component;
 
@@ -16,12 +17,12 @@ public class AiEmbeddingAdapter implements AiEmbeddingPort {
     }
 
     @Override
-    public List<Double> embedText(String text) {
-        return googleAiStudioClient.embedText(text);
+    public List<Double> embedText(String text, AiEmbeddingTaskType taskType) {
+        return googleAiStudioClient.embedText(text, taskType);
     }
 
     @Override
-    public List<List<Double>> embedTexts(List<String> texts) {
-        return googleAiStudioClient.embedTexts(texts);
+    public List<List<Double>> embedTexts(List<String> texts, AiEmbeddingTaskType taskType) {
+        return googleAiStudioClient.embedTexts(texts, taskType);
     }
 }

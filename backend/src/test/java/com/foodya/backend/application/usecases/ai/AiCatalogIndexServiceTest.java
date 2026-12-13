@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -59,7 +60,7 @@ class AiCatalogIndexServiceTest {
         when(menuItemPort.findByActiveTrueAndAvailableTrueAndDeletedAtIsNull()).thenReturn(List.of(item));
         when(aiCatalogVectorPort.isReady()).thenReturn(true);
         when(aiCatalogVectorPort.findContentHashes()).thenReturn(Map.of());
-        when(aiEmbeddingPort.embedTexts(anyList())).thenReturn(List.of(List.of(0.1, 0.2)));
+        when(aiEmbeddingPort.embedTexts(anyList(), any())).thenReturn(List.of(List.of(0.1, 0.2)));
     }
 
     @Test
@@ -115,16 +116,16 @@ class AiCatalogIndexServiceTest {
         MenuItem third = item(restaurant, "Com Tam", "45000");
         when(menuItemPort.findByActiveTrueAndAvailableTrueAndDeletedAtIsNull())
                 .thenReturn(List.of(item, second, third));
-        when(aiEmbeddingPort.embedTexts(anyList()))
+        when(aiEmbeddingPort.embedTexts(anyList(), any()))
                 .thenReturn(List.of(List.of(0.1), List.of(0.2), List.of(0.3)));
 
         service.rebuild();
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<String>> texts = ArgumentCaptor.forClass(List.class);
-        verify(aiEmbeddingPort, times(1)).embedTexts(texts.capture());
+        verify(aiEmbeddingPort, times(1)).embedTexts(texts.capture(), any());
         assertThat(texts.getValue()).hasSize(3);
-        verify(aiEmbeddingPort, never()).embedText(anyString());
+        verify(aiEmbeddingPort, never()).embedText(anyString(), any());
         verify(aiCatalogVectorPort, times(1)).upsertChunks(anyList());
     }
 
@@ -154,7 +155,7 @@ class AiCatalogIndexServiceTest {
 
         service.rebuild();
 
-        verify(aiEmbeddingPort, times(1)).embedTexts(anyList());
+        verify(aiEmbeddingPort, times(1)).embedTexts(anyList(), any());
         verify(aiCatalogVectorPort, times(1)).upsertChunks(anyList());
     }
 

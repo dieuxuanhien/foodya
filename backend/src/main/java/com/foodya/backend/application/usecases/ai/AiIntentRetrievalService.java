@@ -1,5 +1,6 @@
 package com.foodya.backend.application.usecases.ai;
 
+import com.foodya.backend.application.dto.AiCatalogSearchQuery;
 import com.foodya.backend.application.dto.AiCatalogVectorHit;
 import com.foodya.backend.application.dto.AiRecommendationItemView;
 import com.foodya.backend.application.dto.AiRetrievalQuery;
@@ -9,6 +10,7 @@ import com.foodya.backend.application.dto.RecommendationIntent;
 import com.foodya.backend.application.dto.WeatherData;
 import com.foodya.backend.application.ports.out.AiCatalogVectorPort;
 import com.foodya.backend.application.ports.out.AiEmbeddingPort;
+import com.foodya.backend.application.ports.out.AiEmbeddingTaskType;
 import com.foodya.backend.application.ports.out.AiRetrievalPort;
 import com.foodya.backend.application.ports.out.GeoPort;
 import com.foodya.backend.application.ports.out.MenuItemPort;
@@ -177,7 +179,10 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         boolean locationProvided = request.lat() != null && request.lng() != null;
         Map<UUID, Double> vectorSimilarityByMenuItem = retrieveVectorSimilarity(
                 normalizedPrompt,
-                request.conversationContext(),
+                intent,
+                request.lat(),
+                request.lng(),
+                maxShippingDistanceKm,
                 activeRestaurants,
                 activeMenuItemsById
         );
@@ -474,7 +479,10 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
     }
 
     private Map<UUID, Double> retrieveVectorSimilarity(String prompt,
-                                                       String conversationContext,
+                                                       RecommendationIntent intent,
+                                                       BigDecimal lat,
+                                                       BigDecimal lng,
+                                                       BigDecimal maxShippingDistanceKm,
                                                        Map<UUID, Restaurant> activeRestaurants,
                                                        Map<UUID, MenuItem> activeMenuItemsById) {
         if (!aiCatalogVectorPort.isReady()) {
@@ -482,14 +490,29 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         }
 
         try {
-            String queryText = prompt + "\nConversation: " + conversationContext;
-            List<Double> queryEmbedding = aiEmbeddingPort.embedText(queryText);
+            // The embedded text is the CURRENT TURN ONLY. Conversation history feeds intent
+            // extraction, never the embedding — history concatenated into the query drifts
+            // follow-up turns toward the previous topic.
+            List<Double> queryEmbedding = aiEmbeddingPort.embedText(prompt, AiEmbeddingTaskType.QUERY);
             if (queryEmbedding.isEmpty()) {
                 return Map.of();
             }
 
+            Set<String> h3Cells = deliveryRadiusCells(lat, lng, maxShippingDistanceKm);
+            // Cuisine and allergen constraints are not carried by RecommendationIntent or the
+            // chat session yet; they travel on the query (and are filtered in SQL) once the
+            // intent/session layers supply them, without touching the port again.
+            AiCatalogSearchQuery query = AiCatalogSearchQuery.active(
+                    queryEmbedding,
+                    RAG_TOP_K,
+                    h3Cells,
+                    intent.maxPrice(),
+                    intent.minRestaurantRating(),
+                    Set.of(),
+                    Set.of());
+
             Map<UUID, Double> similarityByMenu = new LinkedHashMap<>();
-            List<AiCatalogVectorHit> hits = aiCatalogVectorPort.searchByEmbedding(queryEmbedding, RAG_TOP_K);
+            List<AiCatalogVectorHit> hits = aiCatalogVectorPort.search(query);
             for (AiCatalogVectorHit hit : hits) {
                 if (!activeMenuItemsById.containsKey(hit.menuItemId())) {
                     continue;
@@ -500,6 +523,18 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         } catch (Exception ex) {
             return Map.of();
         }
+    }
+
+    /**
+     * H3 cells covering the delivery radius around the customer. Without a location the
+     * delivery radius is not a constraint and no cell filter is sent.
+     */
+    private Set<String> deliveryRadiusCells(BigDecimal lat, BigDecimal lng, BigDecimal maxShippingDistanceKm) {
+        if (lat == null || lng == null) {
+            return Set.of();
+        }
+        Set<String> cells = geoPort.h3KRingRes9(lat.doubleValue(), lng.doubleValue(), maxShippingDistanceKm.doubleValue());
+        return cells == null ? Set.of() : cells;
     }
 
     private Map<UUID, BigDecimal> computeDistanceByRestaurant(Map<UUID, Restaurant> activeRestaurants,
