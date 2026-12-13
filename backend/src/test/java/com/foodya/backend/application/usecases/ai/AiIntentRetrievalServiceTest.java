@@ -5,7 +5,6 @@ import com.foodya.backend.application.dto.AiRecommendationItemView;
 import com.foodya.backend.application.dto.AiRetrievalQuery;
 import com.foodya.backend.application.dto.AiRetrievalResult;
 import com.foodya.backend.application.dto.RecommendationIntent;
-import com.foodya.backend.application.ports.out.AiCatalogIndexPort;
 import com.foodya.backend.application.ports.out.AiCatalogVectorPort;
 import com.foodya.backend.application.ports.out.AiEmbeddingPort;
 import com.foodya.backend.application.ports.out.GeoPort;
@@ -39,7 +38,6 @@ class AiIntentRetrievalServiceTest {
     private WeatherCacheService weatherCacheService;
     private AiEmbeddingPort aiEmbeddingPort;
     private AiCatalogVectorPort aiCatalogVectorPort;
-    private AiCatalogIndexPort aiCatalogIndexPort;
     private AiIntentRetrievalService service;
 
     @BeforeEach
@@ -51,7 +49,6 @@ class AiIntentRetrievalServiceTest {
         weatherCacheService = mock(WeatherCacheService.class);
         aiEmbeddingPort = mock(AiEmbeddingPort.class);
         aiCatalogVectorPort = mock(AiCatalogVectorPort.class);
-        aiCatalogIndexPort = mock(AiCatalogIndexPort.class);
         service = new AiIntentRetrievalService(
                 menuItemPort,
                 restaurantPort,
@@ -59,8 +56,7 @@ class AiIntentRetrievalServiceTest {
                 geoPort,
                 weatherCacheService,
                 aiEmbeddingPort,
-                aiCatalogVectorPort,
-                aiCatalogIndexPort);
+                aiCatalogVectorPort);
 
         when(menuItemPort.findByActiveTrueAndDeletedAtIsNullAndNameContainingIgnoreCase(anyString()))
                 .thenReturn(List.of());
@@ -130,7 +126,7 @@ class AiIntentRetrievalServiceTest {
     }
 
     @Test
-    void vectorSimilarityReordersCandidatesAndReusesTheCatalogIndex() {
+    void vectorSimilarityReordersCandidatesWithoutTouchingTheCatalogIndex() {
         Restaurant restaurant = activeRestaurant("Vector Kitchen", "10.7700000", "106.7000000");
         MenuItem first = availableItem(restaurant, "Com Tam", "45000");
         MenuItem second = availableItem(restaurant, "Banh Xeo", "50000");
@@ -150,8 +146,6 @@ class AiIntentRetrievalServiceTest {
         assertThat(result.recommendations())
                 .extracting(AiRecommendationItemView::menuItemName)
                 .containsExactly("Banh Xeo", "Com Tam");
-        org.mockito.Mockito.verify(aiCatalogIndexPort).ensureSnapshot(
-                org.mockito.ArgumentMatchers.anyMap(), org.mockito.ArgumentMatchers.anyMap());
     }
 
     private void givenActiveCatalog(Object... entries) {

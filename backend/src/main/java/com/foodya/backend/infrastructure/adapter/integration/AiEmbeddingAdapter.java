@@ -19,4 +19,9 @@ public class AiEmbeddingAdapter implements AiEmbeddingPort {
     public List<Double> embedText(String text) {
         return googleAiStudioClient.embedText(text);
     }
+
+    @Override
+    public List<List<Double>> embedTexts(List<String> texts) {
+        return googleAiStudioClient.embedTexts(texts);
+    }
 }
