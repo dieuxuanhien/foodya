@@ -63,6 +63,8 @@ class AiGenerationServiceTest {
         assertThat(sent.systemInstruction()).isNotBlank();
         assertThat(sent.systemInstruction().toLowerCase())
                 .contains("must not invent dishes, prices, restaurants or availability")
+                .contains("broad or underspecified")
+                .contains("exact menu_item_id")
                 .contains("allergy")
                 .contains("nothing matched")
                 .contains("json");

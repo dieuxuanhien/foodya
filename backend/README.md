@@ -62,6 +62,17 @@ Migration locations:
 - SQL migrations: `src/main/resources/db/migration`
 - Java Flyway migrations: `src/main/java/db/migration` (package `db.migration`)
 
+After migration V46 is applied to an existing database, trigger a catalog embedding rebuild
+with an admin token:
+
+```bash
+curl -X POST http://localhost:8080/api/v1/admin/ai/rebuild-catalog-embeddings \
+  -H "Authorization: Bearer $ADMIN_JWT"
+```
+
+V46 removes the old vectors for its corrected nearby seed catalog so they cannot be retrieved
+with stale names or dish context; this rebuild repopulates them from the new menu metadata.
+
 ## Verify
 
 - Swagger UI: `http://localhost:8080/swagger-ui.html`

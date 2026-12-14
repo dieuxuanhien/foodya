@@ -29,7 +29,7 @@ public class GoogleAiStudioClient {
 
     private static final Logger LOG = LoggerFactory.getLogger(GoogleAiStudioClient.class);
     private static final String GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com";
-        private static final String DEFAULT_GENERATION_MODEL = "gemini-2.5-flash";
+        private static final String DEFAULT_GENERATION_MODEL = "gemini-3.1-flash-lite";
         private static final String EMBEDDING_MODEL = "gemini-embedding-001";
         /**
          * gemini-embedding-001 returns 3072 dimensions by default, but the catalog column is
@@ -38,9 +38,8 @@ public class GoogleAiStudioClient {
          * writes nothing.
          */
         private static final int EMBEDDING_DIMENSIONS = 768;
-    // Generation must answer inside NFR11's four-second budget; the provider call itself is
-    // capped at three seconds so the deterministic fallback fits comfortably inside it.
-    private static final long GENERATION_TIMEOUT_SECONDS = 3;
+    // Allow slower grounded generation requests to complete while keeping provider calls bounded.
+    private static final long GENERATION_TIMEOUT_SECONDS = 30;
     private static final long GENERATION_CONNECT_TIMEOUT_MILLIS = 1_000;
     private static final double GENERATION_TEMPERATURE = 0.2;
     private static final int GENERATION_MAX_OUTPUT_TOKENS = 512;
@@ -68,7 +67,7 @@ public class GoogleAiStudioClient {
         public GoogleAiStudioClient(ApiSecretsProvider apiSecretsProvider,
                                                                  ObjectMapper objectMapper,
                                      @org.springframework.beans.factory.annotation.Value(
-                                             "${foodya.ai.generation-model:gemini-2.5-flash}") String generationModel) {
+                                             "${foodya.ai.generation-model:gemini-3.1-flash-lite}") String generationModel) {
         this(apiSecretsProvider, objectMapper, new AiProviderCircuitBreaker(3, 30_000L), generationModel);
         }
 
@@ -122,9 +121,20 @@ public class GoogleAiStudioClient {
             circuitBreaker.recordSuccess();
             return raw;
         } catch (HttpClientErrorException.TooManyRequests ex) {
+            LOG.warn("AI generation provider rate-limited model {} (HTTP 429)", generationModel);
             circuitBreaker.recordQuotaExhausted();
             throw ex;
+        } catch (org.springframework.web.client.HttpStatusCodeException ex) {
+            LOG.warn("AI generation provider returned HTTP {} for model {}",
+                    ex.getStatusCode().value(), generationModel);
+            circuitBreaker.recordFailure();
+            throw ex;
         } catch (RuntimeException ex) {
+            Throwable cause = ex.getCause();
+            LOG.warn("AI generation request failed for model {} ({}; cause={})",
+                    generationModel,
+                    ex.getClass().getSimpleName(),
+                    cause == null ? "none" : cause.getClass().getSimpleName());
             circuitBreaker.recordFailure();
             throw ex;
         }

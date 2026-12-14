@@ -61,6 +61,7 @@ class GoogleAiStudioClientTest {
 
         assertThat(config.get("temperature")).isEqualTo(0.2);
         assertThat(config.get("responseMimeType")).isEqualTo("application/json");
+        assertThat(config.get("maxOutputTokens")).isEqualTo(512);
 
         Map<String, Object> schema = (Map<String, Object>) config.get("responseSchema");
         assertThat(schema.get("type")).isEqualTo("OBJECT");

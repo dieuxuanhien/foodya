@@ -18,7 +18,7 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Acceptance checks for ticket #19 against the real seeded catalog (V45 migration, applied to
+ * Acceptance checks for ticket #19 against the real seeded catalog (V46 migration, applied to
  * the H2 test profile). These are data assertions rather than retrieval-ranking assertions:
  * they pin that every seeded item carries authored metadata, that allergens are a positive
  * list with an explicit unknown marker, and that the lexical search text is accent-normalised
@@ -112,33 +112,58 @@ class SeededMenuMetadataMigrationTests {
     }
 
     @Test
-    void itemsWithUnauthoredRecipesAreMarkedUnknownNotEmpty() {
-        List<Map<String, Object>> placeholders = jdbcTemplate.queryForList(
-                "SELECT id, name, metadata FROM menu_items "
-                        + "WHERE name LIKE 'Seed Signature Meal %' OR name LIKE 'Seed Side Dish %' "
-                        + "OR name LIKE 'Seed Drink %'");
+    void nearbySeedCatalogUsesAuthoredCuisineSpecificRecipes() {
+        List<Map<String, Object>> nearbyItems = jdbcTemplate.queryForList(
+                "SELECT mi.id, mi.name, mi.metadata FROM menu_items mi "
+                        + "JOIN restaurants r ON r.id = mi.restaurant_id "
+                        + "WHERE CAST(r.id AS VARCHAR) LIKE '200000%'");
 
-        assertThat(placeholders).isNotEmpty();
-        for (Map<String, Object> row : placeholders) {
-            assertThat(metadata(row).getAllergens())
-                    .as("placeholder %s must be excluded by the allergen filter", row.get("name"))
-                    .containsExactly(MenuItemMetadata.UNKNOWN_ALLERGEN);
+        assertThat(nearbyItems).hasSize(150);
+        for (Map<String, Object> row : nearbyItems) {
+            MenuItemMetadata metadata = metadata(row);
+            assertThat(text(row.get("name"))).doesNotContain("Seed");
+            assertThat(metadata.getNameVi()).isNotBlank();
+            assertThat(metadata.getNameEn()).isNotBlank();
+            assertThat(metadata.getDescriptionVi()).isNotBlank();
+            assertThat(metadata.getDescriptionEn()).isNotBlank();
+            assertThat(metadata.getIngredients()).isNotEmpty();
+            assertThat(metadata.getCuisineType()).isNotBlank();
+            assertThat(metadata.getAllergens()).isNotEmpty();
         }
+
+        MenuItemMetadata pho = metadataById("33000001-0001-0001-0001-000000000001");
+        assertThat(pho.getNameVi()).isEqualTo("Phở Bò Tái");
+        assertThat(pho.getIngredients()).contains("rice noodles", "beef", "fish sauce");
+
+        MenuItemMetadata thaiTea = metadataById("35000002-0002-0002-0002-000000000002");
+        assertThat(thaiTea.getNameEn()).isEqualTo("Thai Iced Milk Tea");
+        assertThat(thaiTea.getCuisineType()).isEqualTo("thai");
+        assertThat(thaiTea.getAllergens()).contains("dairy");
     }
 
     @Test
-    void placeholderItemsInheritTheirRestaurantCuisine() {
-        Integer vietnameseSignatureMeals = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM menu_items mi JOIN restaurants r ON r.id = mi.restaurant_id "
-                        + "WHERE mi.name LIKE 'Seed Signature Meal %' AND r.cuisine_type = 'Vietnamese'",
+    void nearbySeedRestaurantsHaveHumanNamesAndMenuCuisineMatches() {
+        Integer restaurantCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM restaurants WHERE CAST(id AS VARCHAR) LIKE '200000%'",
                 Integer.class);
-        assertThat(vietnameseSignatureMeals).isPositive();
+        Integer distinctNames = jdbcTemplate.queryForObject(
+                "SELECT COUNT(DISTINCT name) FROM restaurants WHERE CAST(id AS VARCHAR) LIKE '200000%'",
+                Integer.class);
+        assertThat(restaurantCount).isEqualTo(50);
+        assertThat(distinctNames).isEqualTo(50);
+
+        Integer genericNames = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM restaurants WHERE CAST(id AS VARCHAR) LIKE '200000%' "
+                        + "AND (name LIKE '%Seed Kitchen%' OR description LIKE 'Seeded restaurant%')",
+                Integer.class);
+        assertThat(genericNames).isZero();
 
         for (Map<String, Object> row : jdbcTemplate.queryForList(
-                "SELECT mi.id, mi.name, mi.metadata FROM menu_items mi "
+                "SELECT mi.name, mi.metadata, r.cuisine_type FROM menu_items mi "
                         + "JOIN restaurants r ON r.id = mi.restaurant_id "
-                        + "WHERE mi.name LIKE 'Seed Signature Meal %' AND r.cuisine_type = 'Vietnamese'")) {
-            assertThat(metadata(row).getCuisineType()).isEqualTo("vietnamese");
+                        + "WHERE CAST(r.id AS VARCHAR) LIKE '200000%'")) {
+            assertThat(metadata(row).getCuisineType())
+                    .isEqualTo(text(row.get("cuisine_type")).toLowerCase(Locale.ROOT));
         }
     }
 
@@ -180,16 +205,15 @@ class SeededMenuMetadataMigrationTests {
 
     /**
      * Seeded rows only: other integration tests create menu items through the API, and those
-     * rows legitimately carry no authored metadata. Selection is by seeded id or by the V21
-     * placeholder naming pattern, so this test does not depend on execution order.
+     * rows legitimately carry no authored metadata. Selection is by known seed ids or the V20
+     * restaurant id range, so this test does not depend on execution order.
      */
     private List<Map<String, Object>> seededRows() {
         return jdbcTemplate.queryForList(
                 "SELECT id, name, metadata, search_text FROM menu_items "
                         + "WHERE id IN (" + placeholders(AUTHORED_IDS.size()) + ") "
-                        + "OR name LIKE 'Seed Signature Meal %' "
-                        + "OR name LIKE 'Seed Side Dish %' "
-                        + "OR name LIKE 'Seed Drink %'",
+                        + "OR restaurant_id IN (SELECT id FROM restaurants "
+                        + "WHERE CAST(id AS VARCHAR) LIKE '200000%')",
                 AUTHORED_IDS.toArray());
     }
 

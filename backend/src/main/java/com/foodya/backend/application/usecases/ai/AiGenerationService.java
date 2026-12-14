@@ -9,6 +9,8 @@ import com.foodya.backend.application.dto.AiRecommendationDraft;
 import com.foodya.backend.application.dto.AiRecommendationItemView;
 import com.foodya.backend.application.ports.out.AiDraftPort;
 import com.foodya.backend.application.ports.out.AiGenerationPort;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -37,6 +39,8 @@ import java.util.UUID;
  * the orchestrator (see {@link AllergenDisclaimer}), never left to the model.
  */
 public class AiGenerationService implements AiGenerationPort {
+
+    private static final Logger LOG = LoggerFactory.getLogger(AiGenerationService.class);
 
     /** SRS MSG-011: the documented fallback message. */
     public static final String FALLBACK_MESSAGE = "Recommendation unavailable, fallback list returned.";
@@ -79,6 +83,8 @@ public class AiGenerationService implements AiGenerationPort {
         } catch (Exception ex) {
             // Provider failure, timeout, rate limit or an open circuit breaker all degrade to
             // the deterministic path rather than failing the endpoint.
+            LOG.warn("AI recommendation generation failed; using deterministic fallback ({})",
+                    ex.getClass().getSimpleName());
             draft = null;
         }
         long latencyMillis = Math.max(0L, (System.nanoTime() - startedAt) / 1_000_000L);
@@ -87,14 +93,12 @@ public class AiGenerationService implements AiGenerationPort {
 
         List<AiRecommendationChoice> chosen = validate(draft, candidates);
         if (chosen.isEmpty()) {
-            if (draft != null) {
-                // The model answered but named no usable catalog item. That is a refusal: the
-                // customer asked for something the catalog does not hold, so substituting a
-                // score-ordered list would recommend unrelated food.
-                return new AiGenerationResult(NO_MATCH_MESSAGE, List.of(), true,
-                        promptTokens, completionTokens, latencyMillis);
-            }
-            // Provider failure, timeout or rate limit: the documented fallback still applies.
+            // Empty, malformed, or out-of-catalog model choices cannot be shown. Retrieval has
+            // already filtered and ranked valid catalog candidates, so use that safe list.
+            LOG.warn("AI returned no usable catalog choices (draftPresent={}, returnedChoices={}, candidates={})",
+                    draft != null,
+                    draft == null ? 0 : draft.recommendations().size(),
+                    candidates.size());
             return deterministic(candidates, FALLBACK_MESSAGE, true,
                     promptTokens, completionTokens, latencyMillis);
         }

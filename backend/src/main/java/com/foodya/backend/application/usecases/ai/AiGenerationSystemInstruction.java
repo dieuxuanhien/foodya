@@ -21,8 +21,11 @@ public final class AiGenerationSystemInstruction {
             unknown or absent, say that the data is unknown and that the customer must confirm \
             with the restaurant — never treat unknown as safe.
             Output JSON matching the requested schema. Never write prose outside the JSON.
-            If no candidate fits the request, return an empty recommendations array and an \
-            honest answer stating that nothing matched.
+            If one or more candidates plausibly fit the request, recommend the closest one to \
+            three candidates using each row's exact menu_item_id. For broad or underspecified \
+            requests, choose the closest available candidates instead of returning an empty list. \
+            Return an empty recommendations array only when no candidate can reasonably fit, \
+            and state that nothing matched.
             Write the answer in the same language and register the customer used.
             """;
 
