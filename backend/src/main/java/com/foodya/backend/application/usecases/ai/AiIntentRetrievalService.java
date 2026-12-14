@@ -524,7 +524,9 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         List<MenuItem> strictMatched = scoped.stream()
                 .filter(item -> !intent.requireNotSpicy() || !isLikelySpicy(item))
                 .filter(item -> !intent.requireVegetarian() || isLikelyVegetarian(item))
-                .filter(item -> intent.requiredProteins().isEmpty() || hasAnyToken(item, intent.requiredProteins()))
+                // Protein is a ranking signal, not a gate. Requiring the literal word excluded
+                // "Phở Tái" from a "phở bò" search because the dish name never says "bò"; the
+                // +9 protein bonus in score() still puts an explicit match first.
                 .filter(item -> intent.requireWarm() == null || (intent.requireWarm() ? !isLikelyCold(item) : !isLikelyWarm(item)))
                 .filter(item -> priceWithinIntent(item.getPrice(), intent))
                 .filter(item -> restaurantMatchesRating(activeRestaurants.get(item.getRestaurantId()), intent))
@@ -543,7 +545,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                     .filter(item -> !locationProvided || distanceByRestaurant.containsKey(item.getRestaurantId()))
                     .filter(item -> !intent.requireNotSpicy() || !isLikelySpicy(item))
                     .filter(item -> !intent.requireVegetarian() || isLikelyVegetarian(item))
-                    .filter(item -> intent.requiredProteins().isEmpty() || hasAnyToken(item, intent.requiredProteins()))
+                    // Protein stays a ranking signal here too; see strictMatched above.
                     .filter(item -> intent.requireWarm() == null || (intent.requireWarm() ? !isLikelyCold(item) : !isLikelyWarm(item)))
                     .filter(item -> priceWithinIntent(item.getPrice(), intent))
                     .filter(item -> restaurantMatchesRating(activeRestaurants.get(item.getRestaurantId()), intent))
@@ -568,13 +570,12 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                       Map<UUID, Double> fusionScoreByMenuItem,
                       RecommendationIntent intent,
                       WeatherSignal weatherSignal) {
-        String searchBlob = normalizeForSearch(item.getName() + " " + safe(item.getDescription()));
+        String searchBlob = " " + normalizeForLexical(item.getName() + " " + safe(item.getDescription())) + " ";
         int score = 0;
         for (String token : tokens) {
-            // The blob is accent-stripped, so the token must be too: comparing raw "phở" against
-            // "photai" never matched and let unrelated dishes outrank an exact name hit.
-            String normalizedToken = normalizeForSearch(token);
-            if (!normalizedToken.isEmpty() && searchBlob.contains(normalizedToken)) {
+            // Word-bounded: a raw "bo" bonus on every "bowl" drowned out the actual dish name.
+            String normalizedToken = normalizeForLexical(token);
+            if (!normalizedToken.isEmpty() && searchBlob.contains(" " + normalizedToken + " ")) {
                 score += 4;
             }
         }
@@ -1142,9 +1143,12 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
     }
 
     private static boolean hasAnyToken(MenuItem item, Set<String> requiredTokens) {
-        String blob = normalizeForSearch(item.getName() + " " + safe(item.getDescription()));
+        // Whole-word matching: "bo" (beef) must not match "bowl", and "ga" must not match
+        // "garlic". Substring matching admitted unrelated dishes and blocked the exact one.
+        String blob = " " + normalizeForLexical(item.getName() + " " + safe(item.getDescription())) + " ";
         for (String token : requiredTokens) {
-            if (blob.contains(token)) {
+            String normalized = normalizeForLexical(token);
+            if (!normalized.isEmpty() && blob.contains(" " + normalized + " ")) {
                 return true;
             }
         }
