@@ -62,6 +62,28 @@ public class MenuItemPersistenceModel {
     @Column(name = "updated_at", nullable = false)
     private OffsetDateTime updatedAt;
 
+    @Column(columnDefinition = "text")
+    private String metadata;
+
+    @Column(name = "search_text", columnDefinition = "text")
+    private String searchText;
+
+    public String getSearchText() {
+        return searchText;
+    }
+
+    public void setSearchText(String searchText) {
+        this.searchText = searchText;
+    }
+
+    public String getMetadata() {
+        return metadata;
+    }
+
+    public void setMetadata(String metadata) {
+        this.metadata = metadata;
+    }
+
     @PrePersist
     void onCreate() {
         if (id == null) {

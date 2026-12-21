@@ -13,9 +13,19 @@ import com.foodya.backend.infrastructure.integration.GoongMapsClient;
 import com.foodya.backend.application.usecases.DriverLifecycleService;
 import com.foodya.backend.application.support.PaginationPolicy;
 import com.foodya.backend.application.usecases.*;
+import com.foodya.backend.application.usecases.ai.AiCatalogIndexService;
+import com.foodya.backend.application.usecases.ai.AiGenerationService;
+import com.foodya.backend.application.usecases.ai.AiIntentRetrievalService;
 import com.foodya.backend.application.usecases.policy.BackupPolicyEnforcementService;
 import com.foodya.backend.application.usecases.policy.RetentionPolicyEnforcementService;
 import com.foodya.backend.application.ports.out.*;
+import com.foodya.backend.application.ports.in.AiCatalogRebuildUseCase;
+import com.foodya.backend.application.usecases.ai.AiCatalogRebuildDebouncer;
+import com.foodya.backend.application.usecases.ai.AiCatalogRebuildService;
+import com.foodya.backend.infrastructure.adapter.AsyncTaskAdapter;
+import com.foodya.backend.application.ports.in.AiCatalogRebuildUseCase;
+import com.foodya.backend.application.usecases.ai.AiCatalogRebuildDebouncer;
+import com.foodya.backend.application.usecases.ai.AiCatalogRebuildService;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -76,7 +86,8 @@ public class AppConfig {
 			PaginationPolicy paginationPolicy,
 			GeoPort geoPort,
 			MenuItemImageStoragePort menuItemImageStoragePort,
-			RestaurantImageStoragePort restaurantImageStoragePort) {
+			RestaurantImageStoragePort restaurantImageStoragePort,
+			CatalogChangeEventPort catalogChangeEventPort) {
 		return new MerchantCatalogService(
 				restaurantPort,
 				menuCategoryPort,
@@ -86,7 +97,8 @@ public class AppConfig {
 				paginationPolicy,
 				geoPort,
 				menuItemImageStoragePort,
-				restaurantImageStoragePort
+				restaurantImageStoragePort,
+				catalogChangeEventPort
 		);
 	}
 
@@ -173,7 +185,8 @@ public class AppConfig {
 			PaginationPolicy paginationPolicy,
 			AuditLogService auditLogService,
 			OrderPaymentPort orderPaymentPort,
-			OrderClosureService orderClosureService) {
+			OrderClosureService orderClosureService,
+			CatalogChangeEventPort catalogChangeEventPort) {
 		return new AdminGovernanceService(
 				adminRestaurantPort,
 				adminOrderPort,
@@ -185,7 +198,8 @@ public class AppConfig {
 				paginationPolicy,
 				auditLogService,
 				orderPaymentPort,
-				orderClosureService
+				orderClosureService,
+				catalogChangeEventPort
 		);
 	}
 
@@ -202,19 +216,79 @@ public class AppConfig {
 	}
 
 	@Bean
-	public AiRecommendationService aiRecommendationService(
-			AiEmbeddingPort aiEmbeddingPort,
-			AiCatalogVectorPort aiCatalogVectorPort,
+	public AiCatalogIndexPort aiCatalogIndexService(
 			MenuItemPort menuItemPort,
 			RestaurantPort restaurantPort,
-			UserAccountPort userAccountPort,
-			AiDraftPort aiDraftPort,
-			WeatherContextPort weatherContextPort,
-			AiChatHistoryPort aiChatHistoryPort,
+			AiEmbeddingPort aiEmbeddingPort,
+			AiCatalogVectorPort aiCatalogVectorPort) {
+		return new AiCatalogIndexService(menuItemPort, restaurantPort, aiEmbeddingPort, aiCatalogVectorPort);
+	}
+
+	@Bean(destroyMethod = "shutdown")
+	public java.util.concurrent.ExecutorService aiCatalogRebuildExecutor() {
+		return java.util.concurrent.Executors.newSingleThreadExecutor(runnable -> {
+			Thread worker = new Thread(runnable, "ai-catalog-rebuild-worker");
+			worker.setDaemon(true);
+			return worker;
+		});
+	}
+
+	@Bean
+	public AsyncTaskPort aiCatalogRebuildWorker(java.util.concurrent.ExecutorService aiCatalogRebuildExecutor) {
+		return new AsyncTaskAdapter(aiCatalogRebuildExecutor);
+	}
+
+	@Bean(destroyMethod = "shutdownNow")
+	public java.util.concurrent.ScheduledExecutorService aiCatalogDebounceScheduler() {
+		return java.util.concurrent.Executors.newSingleThreadScheduledExecutor(runnable -> {
+			Thread scheduler = new Thread(runnable, "ai-catalog-debounce-scheduler");
+			scheduler.setDaemon(true);
+			return scheduler;
+		});
+	}
+
+	@Bean
+	public AiCatalogRebuildDebouncer aiCatalogRebuildDebouncer(
+			AiCatalogRebuildUseCase aiCatalogRebuildUseCase,
+			java.util.concurrent.ScheduledExecutorService aiCatalogDebounceScheduler,
+			@org.springframework.beans.factory.annotation.Value("${foodya.ai.catalog.rebuild-debounce-millis:60000}") long debounceMillis) {
+		return new AiCatalogRebuildDebouncer(aiCatalogRebuildUseCase, aiCatalogDebounceScheduler, debounceMillis);
+	}
+
+	@Bean
+	public AiCatalogRebuildUseCase aiCatalogRebuildService(
+			AiCatalogIndexPort aiCatalogIndexService,
+			AiCatalogRebuildLockPort aiCatalogRebuildLockPort,
+			AsyncTaskPort aiCatalogRebuildWorker) {
+		return new AiCatalogRebuildService(aiCatalogIndexService, aiCatalogRebuildLockPort, aiCatalogRebuildWorker);
+	}
+
+	@Bean
+	public AiRetrievalPort aiIntentRetrievalService(
+			MenuItemPort menuItemPort,
+			RestaurantPort restaurantPort,
 			SystemParameterPort systemParameterPort,
 			GeoPort geoPort,
-			WeatherCacheService weatherCacheService) {
-		return new AiRecommendationService(aiEmbeddingPort, aiCatalogVectorPort, menuItemPort, restaurantPort, userAccountPort, aiDraftPort, weatherContextPort, aiChatHistoryPort, systemParameterPort, geoPort, weatherCacheService);
+			WeatherCacheService weatherCacheService,
+			AiEmbeddingPort aiEmbeddingPort,
+			AiCatalogVectorPort aiCatalogVectorPort,
+			AiCatalogLexicalPort aiCatalogLexicalPort) {
+		return new AiIntentRetrievalService(menuItemPort, restaurantPort, systemParameterPort, geoPort,
+				weatherCacheService, aiEmbeddingPort, aiCatalogVectorPort, aiCatalogLexicalPort);
+	}
+
+	@Bean
+	public AiGenerationPort aiGenerationService(AiDraftPort aiDraftPort) {
+		return new AiGenerationService(aiDraftPort);
+	}
+
+	@Bean
+	public AiRecommendationService aiRecommendationService(
+			AiRetrievalPort aiRetrievalPort,
+			AiGenerationPort aiGenerationPort,
+			UserAccountPort userAccountPort,
+			AiChatHistoryPort aiChatHistoryPort) {
+		return new AiRecommendationService(aiRetrievalPort, aiGenerationPort, userAccountPort, aiChatHistoryPort);
 	}
 
 	@Bean

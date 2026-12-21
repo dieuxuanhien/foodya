@@ -117,8 +117,8 @@ class WeatherCachingIntegrationTests {
 
         given(aiCatalogVectorPort.isReady()).willReturn(false);
         given(aiCatalogVectorPort.countChunks()).willReturn(0L);
-        given(aiCatalogVectorPort.searchByEmbedding(anyList(), anyInt())).willReturn(List.of());
-        given(aiEmbeddingPort.embedText(anyString())).willReturn(List.of());
+        given(aiCatalogVectorPort.search(any())).willReturn(List.of());
+        given(aiEmbeddingPort.embedText(anyString(), any())).willReturn(List.of());
 
         given(geoPort.haversineKm(anyDouble(), anyDouble(), anyDouble(), anyDouble()))
                 .willReturn(new BigDecimal("1.200"));
@@ -138,8 +138,8 @@ class WeatherCachingIntegrationTests {
             return null;
         }).when(cachePort).put(anyString(), any(), any());
 
-        given(aiDraftPort.generateRecommendationDraft(anyString()))
-                .willReturn("Try Pho Bo nearby");
+        given(aiDraftPort.generateRecommendationDraft(any(com.foodya.backend.application.dto.AiDraftRequest.class)))
+                .willReturn(com.foodya.backend.application.dto.AiDraftResult.empty(0, 0));
 
         given(aiChatHistoryPort.findByUserIdOrderByCreatedAtDesc(userId)).willReturn(List.of());
         given(aiChatHistoryPort.save(any(AiChatHistoryData.class))).willAnswer(invocation -> {

@@ -62,6 +62,17 @@ Migration locations:
 - SQL migrations: `src/main/resources/db/migration`
 - Java Flyway migrations: `src/main/java/db/migration` (package `db.migration`)
 
+After migration V46 is applied to an existing database, trigger a catalog embedding rebuild
+with an admin token:
+
+```bash
+curl -X POST http://localhost:8080/api/v1/admin/ai/rebuild-catalog-embeddings \
+  -H "Authorization: Bearer $ADMIN_JWT"
+```
+
+V46 removes the old vectors for its corrected nearby seed catalog so they cannot be retrieved
+with stale names or dish context; this rebuild repopulates them from the new menu metadata.
+
 ## Verify
 
 - Swagger UI: `http://localhost:8080/swagger-ui.html`
@@ -74,3 +85,30 @@ Migration locations:
 ```bash
 mvn test
 ```
+
+### RAG evaluation harness (#17)
+
+The retrieval-quality harness runs the shipped `AiRetrievalUseCase` seam against the 80-query
+golden set (`src/test/resources/rag/golden-set.json`) over the seeded catalog
+(`src/test/resources/rag/eval-catalog.json`). It needs a real PostgreSQL with pgvector, provided
+by Testcontainers, so it is **excluded from the default build**:
+
+```bash
+mvn -DskipTests test-compile          # always: compile the harness
+mvn -Prag-eval test                   # run only the tagged rag-eval suite
+```
+
+Docker (or a podman socket via `DOCKER_HOST`) is required. When Docker is unavailable the suite is
+skipped rather than failing the build. Each run writes a diffable report to
+`target/rag-eval/report.json` (deterministic ordering; latency fields are machine-dependent).
+
+Embeddings default to a deterministic offline hashing backend so the harness runs without a
+provider key. To measure the real model instead:
+
+```bash
+FOODYA_EVAL_EMBEDDING=google GOOGLE_AI_STUDIO_API_KEY=... mvn -Prag-eval test
+```
+
+The report records which backend produced the numbers. Measured configurations: the shipped
+default (`vector-only`) and the opt-in lexical + RRF path (`hybrid-rrf`), toggled inside the
+evaluation database only.

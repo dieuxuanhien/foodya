@@ -20,6 +20,7 @@ import com.foodya.backend.application.constants.AppCuisineCatalog;
 import com.foodya.backend.application.exception.ForbiddenException;
 import com.foodya.backend.application.exception.NotFoundException;
 import com.foodya.backend.application.exception.ValidationException;
+import com.foodya.backend.application.ports.out.CatalogChangeEventPort;
 import com.foodya.backend.application.ports.out.CategoryTaxonomyPort;
 import com.foodya.backend.application.ports.in.MerchantCatalogUseCase;
 import com.foodya.backend.application.ports.out.MenuCategoryPort;
@@ -51,6 +52,7 @@ public class MerchantCatalogService implements MerchantCatalogUseCase {
     private final GeoPort geoPort;
     private final MenuItemImageStoragePort menuItemImageStoragePort;
     private final RestaurantImageStoragePort restaurantImageStoragePort;
+    private final CatalogChangeEventPort catalogChangeEventPort;
 
     public MerchantCatalogService(RestaurantPort restaurantPort,
                                   MenuCategoryPort menuCategoryPort,
@@ -60,7 +62,8 @@ public class MerchantCatalogService implements MerchantCatalogUseCase {
                                   PaginationPolicy paginationPolicy,
                                   GeoPort geoPort,
                                   MenuItemImageStoragePort menuItemImageStoragePort,
-                                  RestaurantImageStoragePort restaurantImageStoragePort) {
+                                  RestaurantImageStoragePort restaurantImageStoragePort,
+                                  CatalogChangeEventPort catalogChangeEventPort) {
         this.restaurantPort = restaurantPort;
         this.menuCategoryPort = menuCategoryPort;
         this.menuItemPort = menuItemPort;
@@ -70,6 +73,7 @@ public class MerchantCatalogService implements MerchantCatalogUseCase {
         this.geoPort = geoPort;
         this.menuItemImageStoragePort = menuItemImageStoragePort;
         this.restaurantImageStoragePort = restaurantImageStoragePort;
+        this.catalogChangeEventPort = catalogChangeEventPort;
     }
 
     public RestaurantData createRestaurant(UUID merchantUserId, CreateRestaurantRequest request) {
@@ -248,7 +252,9 @@ public class MerchantCatalogService implements MerchantCatalogUseCase {
         item.setPrice(request.price());
         item.setActive(request.isActive());
         item.setAvailable(request.isAvailable());
-        return toMenuItemData(menuItemPort.save(item));
+        MenuItem saved = menuItemPort.save(item);
+        catalogChangeEventPort.menuItemChanged(saved.getId());
+        return toMenuItemData(saved);
     }
 
     public PaginatedResult<MenuItemData> listMenuItems(UUID merchantUserId, UUID restaurantId, Integer page, Integer size) {
@@ -307,7 +313,9 @@ public class MerchantCatalogService implements MerchantCatalogUseCase {
             item.setAvailable(request.isAvailable());
         }
 
-        return toMenuItemData(menuItemPort.save(item));
+        MenuItem saved = menuItemPort.save(item);
+        catalogChangeEventPort.menuItemChanged(saved.getId());
+        return toMenuItemData(saved);
     }
 
     public void softDeleteMenuItem(UUID merchantUserId, UUID menuItemId) {
@@ -316,7 +324,8 @@ public class MerchantCatalogService implements MerchantCatalogUseCase {
         ownedRestaurant(merchantUserId, item.getRestaurantId());
         item.setDeletedAt(OffsetDateTime.now());
         item.setActive(false);
-        menuItemPort.save(item);
+        MenuItem saved = menuItemPort.save(item);
+        catalogChangeEventPort.menuItemChanged(saved.getId());
     }
 
     public MenuItemData updateAvailability(UUID merchantUserId, UUID menuItemId, UpdateMenuItemAvailabilityRequest request) {
@@ -325,7 +334,9 @@ public class MerchantCatalogService implements MerchantCatalogUseCase {
                 .orElseThrow(() -> new NotFoundException("menu item not found"));
         ownedRestaurant(merchantUserId, item.getRestaurantId());
         item.setAvailable(request.isAvailable());
-        return toMenuItemData(menuItemPort.save(item));
+        MenuItem saved = menuItemPort.save(item);
+        catalogChangeEventPort.menuItemChanged(saved.getId());
+        return toMenuItemData(saved);
     }
 
     public MenuItemData uploadMenuItemImage(UUID merchantUserId,

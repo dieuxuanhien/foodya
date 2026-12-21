@@ -16,6 +16,7 @@ import com.foodya.backend.application.ports.out.AdminOrderPort;
 import com.foodya.backend.application.ports.out.AdminRestaurantPort;
 import com.foodya.backend.application.ports.out.AdminUserPort;
 import com.foodya.backend.application.ports.out.CategoryTaxonomyPort;
+import com.foodya.backend.application.ports.out.CatalogChangeEventPort;
 import com.foodya.backend.application.ports.out.MenuCategoryPort;
 import com.foodya.backend.application.ports.out.OrderPaymentPort;
 import com.foodya.backend.application.ports.out.SystemParameterPort;
@@ -59,6 +60,7 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
     private final AuditLogService auditLogService;
     private final OrderPaymentPort orderPaymentPort;
     private final OrderClosureService orderClosureService;
+    private final CatalogChangeEventPort catalogChangeEventPort;
 
     public AdminGovernanceService(AdminRestaurantPort adminRestaurantPort,
                                   AdminOrderPort adminOrderPort,
@@ -70,7 +72,8 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
                                   PaginationPolicy paginationPolicy,
                                   AuditLogService auditLogService,
                                   OrderPaymentPort orderPaymentPort,
-                                  OrderClosureService orderClosureService) {
+                                  OrderClosureService orderClosureService,
+                                  CatalogChangeEventPort catalogChangeEventPort) {
         this.adminRestaurantPort = adminRestaurantPort;
         this.adminOrderPort = adminOrderPort;
         this.adminMenuItemPort = adminMenuItemPort;
@@ -82,6 +85,7 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
         this.auditLogService = auditLogService;
         this.orderPaymentPort = orderPaymentPort;
         this.orderClosureService = orderClosureService;
+        this.catalogChangeEventPort = catalogChangeEventPort;
     }
 
     public PaginatedResult<RestaurantData> listRestaurants(String keyword, RestaurantStatus status, Integer page, Integer size) {
@@ -262,6 +266,7 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
 
         MenuItem saved = adminMenuItemPort.save(item);
         auditLogService.securityEvent(actorId.toString(), "ADMIN_MENU_ITEM_CREATE", "MENU_ITEM", saved.getId().toString(), null, "created");
+        catalogChangeEventPort.menuItemChanged(saved.getId());
         return toMenuItemData(saved);
     }
 
@@ -296,6 +301,7 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
 
         MenuItem saved = adminMenuItemPort.save(item);
         auditLogService.securityEvent(actorId.toString(), "ADMIN_MENU_ITEM_UPDATE", "MENU_ITEM", saved.getId().toString(), null, "updated");
+        catalogChangeEventPort.menuItemChanged(saved.getId());
         return toMenuItemData(saved);
     }
 
@@ -341,6 +347,7 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
                 .orElseThrow(() -> new NotFoundException("menu item not found"));
         adminMenuItemPort.delete(menuItem);
         auditLogService.securityEvent(actorId.toString(), "ADMIN_MENU_ITEM_HARD_DELETE", "MENU_ITEM", menuItemId.toString(), null, "hard-deleted");
+        catalogChangeEventPort.menuItemChanged(menuItemId);
     }
 
     private void validatePrice(BigDecimal price) {
