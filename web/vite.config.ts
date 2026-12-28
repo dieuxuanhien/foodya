@@ -7,8 +7,9 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': {
-        target: 'http://localhost:8080',
-        changeOrigin: true,
+        target: process.env.FOODYA_DEV_API_TARGET || 'http://localhost:8080',
+        // Keep Host aligned with the browser Origin for same-origin POST/PATCH requests.
+        changeOrigin: false,
       },
     },
   },

@@ -5,12 +5,14 @@ import { getAuditLogs } from '../api/audit-logs';
 import { PageHeader, LoadingCenter, EmptyState, Pagination, formatDate } from '../components/ui';
 
 const EVENT_TYPES = [
-  '', 'ADMIN_USER_LOCK', 'ADMIN_USER_UNLOCK', 'ADMIN_USER_DELETE',
-  'ADMIN_RESTAURANT_APPROVE', 'ADMIN_RESTAURANT_REJECT', 'ADMIN_RESTAURANT_DELETE',
-  'ADMIN_MENU_ITEM_DELETE', 'ADMIN_ORDER_STATUS_UPDATE',
+  '', 'ADMIN_USER_CREATE', 'ADMIN_USER_UPDATE', 'ADMIN_USER_APPROVE', 'ADMIN_USER_LOCK', 'ADMIN_USER_UNLOCK',
+  'ADMIN_USER_RESET_PASSWORD', 'ADMIN_USER_DELETE', 'ADMIN_RESTAURANT_CREATE', 'ADMIN_RESTAURANT_UPDATE',
+  'ADMIN_RESTAURANT_APPROVE', 'ADMIN_RESTAURANT_REJECT', 'ADMIN_RESTAURANT_DELETE', 'ADMIN_MENU_ITEM_CREATE',
+  'ADMIN_MENU_ITEM_UPDATE', 'ADMIN_MENU_ITEM_HARD_DELETE', 'ADMIN_ORDER_STATUS_UPDATE', 'ADMIN_ORDER_DELETE',
+  'ADMIN_TAXONOMY_CREATE', 'ADMIN_TAXONOMY_UPDATE', 'ADMIN_TAXONOMY_DELETE',
 ];
 
-const ENTITY_TYPES = ['', 'USER', 'RESTAURANT', 'ORDER', 'MENU_ITEM', 'CATEGORY'];
+const ENTITY_TYPES = ['', 'USER', 'RESTAURANT', 'ORDER', 'MENU_ITEM', 'CATEGORY_TAXONOMY'];
 
 export default function AuditLogsPage() {
   const [eventTypeFilter, setEventTypeFilter] = useState('');
@@ -90,14 +92,14 @@ export default function AuditLogsPage() {
                     <td className="text-muted text-sm" style={{ whiteSpace: 'nowrap' }}>
                       {formatDate(log.createdAt)}
                     </td>
-                    <td className="font-mono text-sm">{log.actorId.substring(0, 8)}</td>
+                    <td className="font-mono text-sm" title={log.actorId}>{log.actorId?.substring(0, 8) || '—'}</td>
                     <td>
                       <span className="badge badge-warning">{log.eventType}</span>
                     </td>
                     <td>
                       <span className="badge badge-info">{log.entityType}</span>
                     </td>
-                    <td className="font-mono text-sm">{log.entityId.substring(0, 12)}</td>
+                    <td className="font-mono text-sm" title={log.entityId}>{log.entityId?.substring(0, 12) || '—'}</td>
                     <td className="text-sm">
                       {log.oldValue || log.newValue ? (
                         <div style={{ maxWidth: 200, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>

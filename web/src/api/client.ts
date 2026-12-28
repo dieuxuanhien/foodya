@@ -9,7 +9,7 @@ export const api = axios.create({
 // Attach JWT to every request
 api.interceptors.request.use((config) => {
   const token = useAuthStore.getState().accessToken;
-  if (token) config.headers.Authorization = `Bearer ${token}`;
+  if (token && !config.headers.Authorization && config.url !== '/auth/login') config.headers.Authorization = `Bearer ${token}`;
   return config;
 });
 
@@ -17,7 +17,7 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (r) => r,
   (error) => {
-    if (error.response?.status === 401) {
+    if (error.response?.status === 401 && window.location.pathname !== '/login') {
       useAuthStore.getState().clear();
       window.location.href = '/login';
     }

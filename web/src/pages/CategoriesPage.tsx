@@ -34,7 +34,7 @@ export default function CategoriesPage() {
   });
 
   const mutUpdate = useMutation({
-    mutationFn: (vars: { code: string; data: { displayName: string; description?: string; sortOrder: number; isActive: boolean } }) =>
+    mutationFn: (vars: { code: string; data: { displayName: string; description?: string; icon?: string; sortOrder: number; isActive: boolean } }) =>
       updateCategory(vars.code, vars.data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['admin-categories'] });
@@ -65,6 +65,7 @@ export default function CategoriesPage() {
         data: {
           displayName: formData.displayName,
           description: formData.description,
+          icon: formData.icon,
           sortOrder: formData.sortOrder ?? 0,
           isActive: formData.active ?? true,
         }
@@ -74,8 +75,9 @@ export default function CategoriesPage() {
         code: formData.code,
         displayName: formData.displayName,
         description: formData.description,
+        icon: formData.icon,
         sortOrder: formData.sortOrder ?? 0,
-        isActive: true,
+        isActive: formData.active ?? true,
       });
     }
   };
@@ -212,6 +214,12 @@ export default function CategoriesPage() {
               />
             </div>
 
+            <label className="form-label">Icon
+              <input className="input" value={formData.icon ?? ''} onChange={e => setFormData({ ...formData, icon: e.target.value })} />
+            </label>
+            <label className="form-label">
+              <input type="checkbox" checked={formData.active ?? true} onChange={e => setFormData({ ...formData, active: e.target.checked })} /> Active
+            </label>
             <div className="modal-footer">
               <button className="btn btn-ghost" onClick={() => setShowFormModal(false)}>
                 Cancel

@@ -315,9 +315,15 @@ td { padding: 11px 14px; color: var(--text-primary); vertical-align: middle; }
   border-radius: var(--radius);
   padding: 24px;
   width: 100%; max-width: 480px;
+  max-height: 90vh; overflow: auto;
   box-shadow: var(--shadow);
   animation: slideUp 0.2s ease;
 }
+.modal.wide-modal { max-width: 1040px; }
+.operation-details { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 16px 0; }
+.operation-details dt { color: var(--text-secondary); }
+.operation-details dd { overflow-wrap: anywhere; margin: 0; }
+.operation-alert { position: fixed; right: 24px; top: 18px; z-index: 1100; background: var(--bg-elevated); padding: 16px; border: 1px solid var(--danger); border-radius: var(--radius); max-width: min(460px,90vw); box-shadow: var(--shadow); overflow-wrap: anywhere; }
 .modal-title { font-size: 16px; font-weight: 700; margin-bottom: 16px; }
 .modal-footer { display: flex; gap: 10px; justify-content: flex-end; margin-top: 20px; }
 

@@ -16,6 +16,17 @@ import { getRestaurantMenuCategories } from '../api/menu-categories';
 import { MenuItemFormModal } from '../components/MenuItemFormModal';
 import { PageHeader, LoadingCenter, EmptyState, Pagination, ConfirmModal, formatCurrency } from '../components/ui';
 
+import type { PagedResponse } from '../api/users';
+
+async function loadOptions<T>(fetchPage: (page: number) => Promise<{ data: PagedResponse<T> }>) {
+  const first = await fetchPage(0);
+  const rows = [...first.data.data];
+  for (let page = 1; page < first.data.meta.totalPages; page++) {
+    rows.push(...(await fetchPage(page)).data.data);
+  }
+  return rows;
+}
+
 type Action = { type: 'delete'; item: MenuItem };
 
 export default function MenuItemsPage() {
@@ -35,12 +46,13 @@ export default function MenuItemsPage() {
     setRestaurantFilter(restaurantId);
   }, [searchParams]);
 
-  const { data: restaurants } = useQuery({ queryKey: ['admin-restaurants'], queryFn: () => getRestaurants(undefined, undefined, 0, 100) });
-  const { data: taxonomies } = useQuery({ queryKey: ['admin-taxonomies'], queryFn: () => getCategories() });
+  const { data: restaurants } = useQuery({ queryKey: ['admin-restaurants', 'options'], queryFn: () => loadOptions(page => getRestaurants(undefined, undefined, page, 100)) });
+  const { data: taxonomies } = useQuery({ queryKey: ['admin-categories'], queryFn: () => getCategories() });
+  const categoryRestaurantId = editingItem?.restaurantId ?? restaurantFilter;
   const { data: menuCategories, isLoading: areMenuCategoriesLoading } = useQuery({
-    queryKey: ['admin-restaurant-menu-categories', restaurantFilter],
-    queryFn: () => getRestaurantMenuCategories(restaurantFilter),
-    enabled: Boolean(restaurantFilter),
+    queryKey: ['admin-restaurant-menu-categories', categoryRestaurantId],
+    queryFn: () => loadOptions(page => getRestaurantMenuCategories(categoryRestaurantId, page)),
+    enabled: Boolean(categoryRestaurantId),
   });
 
   const { data, isLoading } = useQuery({
@@ -76,9 +88,9 @@ export default function MenuItemsPage() {
 
   const items = data?.data?.data ?? [];
   const meta = data?.data?.meta;
-  const restList = restaurants?.data?.data ?? [];
+  const restList = restaurants ?? [];
   const taxonomyList = taxonomies?.data?.data ?? [];
-  const categoryList = menuCategories?.data?.data ?? [];
+  const categoryList = menuCategories ?? [];
   const selectedRestaurant = useMemo(() => restList.find((r) => r.id === restaurantFilter), [restList, restaurantFilter]);
   const taxonomyNameByCode = useMemo(() => new Map(taxonomyList.map((c) => [c.code, c.displayName] as const)), [taxonomyList]);
 
@@ -104,7 +116,6 @@ export default function MenuItemsPage() {
 
   const openEdit = (item: MenuItem) => {
     setEditingItem(item);
-    handleRestaurantChange(item.restaurantId);
     setShowFormModal(true);
   };
 
@@ -260,7 +271,7 @@ export default function MenuItemsPage() {
 
       {showFormModal && (
         <MenuItemFormModal
-          restaurantName={selectedRestaurant?.name}
+          restaurantName={editingItem?.restaurantName ?? selectedRestaurant?.name}
           item={editingItem}
           categories={categoryList}
           taxonomies={taxonomyList}

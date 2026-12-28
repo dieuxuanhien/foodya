@@ -19,7 +19,7 @@ export function RestaurantFormModal({ restaurant, onClose, onSubmit, loading }: 
     addressLine: '',
     cuisineType: '',
     open: true,
-    status: 'PENDING_APPROVAL',
+    status: 'PENDING',
     latitude: 0,
     longitude: 0,
     maxDeliveryKm: 10
@@ -29,11 +29,10 @@ export function RestaurantFormModal({ restaurant, onClose, onSubmit, loading }: 
   
   const { data: userData } = useQuery({
     queryKey: ['admin-users-lookup', userSearch],
-    queryFn: () => getUsers(userSearch, 0, 10),
-    enabled: userSearch.length > 2 || !!restaurant
+    queryFn: () => getUsers(userSearch, 0, 100)
   });
 
-  const users = userData?.data?.data ?? [];
+  const users = userData?.data?.data.filter(u => u.role === 'MERCHANT') ?? [];
 
   useEffect(() => {
     if (restaurant) {
@@ -45,9 +44,9 @@ export function RestaurantFormModal({ restaurant, onClose, onSubmit, loading }: 
         cuisineType: restaurant.cuisineType,
         open: restaurant.open,
         status: restaurant.status,
-        latitude: 0,
-        longitude: 0,
-        maxDeliveryKm: 10
+        latitude: restaurant.latitude,
+        longitude: restaurant.longitude,
+        maxDeliveryKm: restaurant.maxDeliveryKm
       });
     }
   }, [restaurant]);
@@ -80,7 +79,7 @@ export function RestaurantFormModal({ restaurant, onClose, onSubmit, loading }: 
                 onChange={e => setFormData({ ...formData, ownerUserId: e.target.value })}
               >
                 <option value="">Select an owner</option>
-                {restaurant && !users.find(u => u.id === restaurant.ownerUserId) && (
+                {restaurant?.ownerUserId && !users.find(u => u.id === restaurant.ownerUserId) && (
                   <option value={restaurant.ownerUserId}>Current Owner ({restaurant.ownerUserId.substring(0,8)})</option>
                 )}
                 {users.map(u => (
@@ -113,24 +112,29 @@ export function RestaurantFormModal({ restaurant, onClose, onSubmit, loading }: 
             </div>
             <div style={{ flex: 1 }}>
               <label className="text-xs font-medium">Status</label>
-              <select className="input" value={formData.status || 'PENDING_APPROVAL'} onChange={e => setFormData({ ...formData, status: e.target.value })}>
-                <option value="PENDING_APPROVAL">PENDING_APPROVAL</option>
+              <select className="input" value={formData.status || 'PENDING'} onChange={e => setFormData({ ...formData, status: e.target.value })}>
+                <option value="PENDING">PENDING</option>
                 <option value="APPROVED">APPROVED</option>
                 <option value="REJECTED">REJECTED</option>
-                <option value="SUSPENDED">SUSPENDED</option>
+                <option value="ACTIVE">ACTIVE</option>
+                <option value="INACTIVE">INACTIVE</option>
               </select>
             </div>
           </div>
           <div style={{ display: 'flex', gap: 12 }}>
              <div style={{ flex: 1 }}>
               <label className="text-xs font-medium">Latitude</label>
-              <input type="number" step="0.000001" className="input" value={formData.latitude} onChange={e => setFormData({ ...formData, latitude: parseFloat(e.target.value) || 0 })} />
+              <input type="number" step="any" required min="-90" max="90" className="input" value={formData.latitude} onChange={e => setFormData({ ...formData, latitude: parseFloat(e.target.value) || 0 })} />
             </div>
              <div style={{ flex: 1 }}>
               <label className="text-xs font-medium">Longitude</label>
-              <input type="number" step="0.000001" className="input" value={formData.longitude} onChange={e => setFormData({ ...formData, longitude: parseFloat(e.target.value) || 0 })} />
+              <input type="number" step="any" required min="-180" max="180" className="input" value={formData.longitude} onChange={e => setFormData({ ...formData, longitude: parseFloat(e.target.value) || 0 })} />
             </div>
           </div>
+          <label className="text-xs font-medium">Maximum delivery distance (km)
+            <input required className="input" type="number" min="0" step="any" value={formData.maxDeliveryKm}
+              onChange={e => setFormData({ ...formData, maxDeliveryKm: Number(e.target.value) })} />
+          </label>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 }}>
             <input type="checkbox" checked={formData.open} onChange={e => setFormData({ ...formData, open: e.target.checked })} />
             <label className="text-xs font-medium">Currently Open</label>

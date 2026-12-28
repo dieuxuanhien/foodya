@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AlertCircle } from 'lucide-react';
-import { login } from '../api/auth';
+import { login, logout, getProfile } from '../api/auth';
 import { useAuthStore } from '../store/auth';
 import { Spinner } from '../components/ui';
 
@@ -19,18 +19,15 @@ export default function LoginPage() {
     try {
       const res = await login(form.usernameOrEmail, form.password);
       const d = res.data.data;
-      // Decode role from JWT payload
-      let role = 'ADMIN';
-      let username = form.usernameOrEmail;
-      try {
-        const payload = JSON.parse(atob(d.accessToken.split('.')[1]));
-        role = payload.role ?? payload.authorities?.[0] ?? 'ADMIN';
-        username = payload.sub ?? username;
-      } catch (_) { /* ignore */ }
+      const { username, role, status } = (await getProfile(d.accessToken)).data.data;
+      if (role !== 'ADMIN' || status !== 'ACTIVE') {
+        await logout(d.refreshToken, d.accessToken).catch(() => undefined);
+        setError('An active administrator account is required.');
+        return;
+      }
       setTokens(d.accessToken, d.refreshToken, username, role);
-      nav('/');
+      nav('/', { replace: true });
     } catch (err: unknown) {
-      console.error('Login error:', err);
       const msg = (err as { response?: { data?: { message?: string } } })
         ?.response?.data?.message ?? 'Login failed. Check credentials.';
       setError(msg);

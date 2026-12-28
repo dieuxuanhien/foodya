@@ -4,7 +4,8 @@ import { useAuthStore } from '../store/auth';
 
 export default function AppShell() {
   const token = useAuthStore((s) => s.accessToken);
-  if (!token) return <Navigate to="/login" replace />;
+  const role = useAuthStore((s) => s.role);
+  if (!token || role !== 'ADMIN') return <Navigate to="/login" replace />;
 
   return (
     <div className="app-shell">

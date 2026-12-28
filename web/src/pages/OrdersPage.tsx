@@ -1,10 +1,18 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Edit2, Trash2, Eye } from 'lucide-react';
-import { getOrders, updateOrderStatus, deleteOrder, getOrderDetails, type Order } from '../api/orders';
+import { getOrders, updateOrderStatus, deleteOrder, refundOrder, getOrderDetails, type Order } from '../api/orders';
 import { PageHeader, LoadingCenter, EmptyState, StatusBadge, Pagination, ConfirmModal, formatCurrency } from '../components/ui';
 
-const STATUS_OPTIONS = ['', 'PENDING', 'ACCEPTED', 'PREPARING', 'DELIVERING', 'DELIVERED', 'CANCELLED'];
+const transitions: Record<string, string[]> = {
+  PENDING: ['ACCEPTED', 'CANCELLED', 'FAILED'],
+  ACCEPTED: ['CANCELLED', 'FAILED'],
+  ASSIGNED: ['PREPARING', 'CANCELLED', 'FAILED'],
+  PREPARING: ['DELIVERING', 'CANCELLED', 'FAILED'],
+  DELIVERING: ['SUCCESS', 'FAILED'],
+  SUCCESS: [], FAILED: [], CANCELLED: [],
+};
+const STATUS_OPTIONS = ['', ...Object.keys(transitions)];
 
 export default function OrdersPage() {
   const qc = useQueryClient();
@@ -26,14 +34,30 @@ export default function OrdersPage() {
     enabled: !!viewOrderId
   });
 
-  const mutStatus = useMutation({ 
-    mutationFn: (params: { id: string, status: string }) => updateOrderStatus(params.id, params.status), 
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['admin-orders'] }); setSelectedOrder(null); } 
+  const [reason, setReason] = useState('');
+  const [confirmRefund, setConfirmRefund] = useState(false);
+  function refreshOrders() {
+    for (const key of ['admin-orders', 'admin-order-detail', 'admin-orders-count', 'admin-wallets', 'admin-revenue-report', 'admin-revenue-dash', 'admin-batches']) {
+      qc.invalidateQueries({queryKey: [key]});
+    }
+  }
+  const refund = useMutation({
+    mutationFn: refundOrder,
+    onSuccess: () => {
+      setConfirmRefund(false);
+      setReason('');
+      refreshOrders();
+    },
+    onError: () => setConfirmRefund(false),
   });
-  
-  const mutDelete = useMutation({ 
-    mutationFn: (id: string) => deleteOrder(id), 
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['admin-orders'] }); setDeleteId(null); } 
+  const mutStatus = useMutation({
+    mutationFn: (params: { id: string, status: string }) => updateOrderStatus(params.id, params.status),
+    onSuccess: () => { refreshOrders(); setSelectedOrder(null); }
+  });
+
+  const mutDelete = useMutation({
+    mutationFn: (id: string) => deleteOrder(id),
+    onSuccess: () => { refreshOrders(); setDeleteId(null); }
   });
 
   const orders = data?.data?.data ?? [];
@@ -94,21 +118,23 @@ export default function OrdersPage() {
                         <button
                           className="btn btn-ghost btn-sm btn-icon"
                           title="View Details"
-                          onClick={() => setViewOrderId(o.orderId)}
+                          onClick={() => { refund.reset(); setReason(''); setViewOrderId(o.orderId); }}
                         >
                           <Eye size={13} />
                         </button>
                         <button
                           id={`edit-status-${o.orderId}`}
                           className="btn btn-ghost btn-sm btn-icon"
+                          disabled={!transitions[o.status]?.length}
                           title="Update Status"
-                          onClick={() => { setSelectedOrder(o); setEditStatus(o.status); }}
+                          onClick={() => { setSelectedOrder(o); setEditStatus(''); }}
                         >
                           <Edit2 size={13} />
                         </button>
                         <button
                           id={`delete-order-${o.orderId}`}
                           className="btn btn-danger btn-sm btn-icon"
+                          disabled={!['CANCELLED', 'FAILED'].includes(o.status) || o.paymentStatus !== 'UNPAID'}
                           title="Delete Order"
                           onClick={() => setDeleteId(o.orderId)}
                         >
@@ -182,13 +208,32 @@ export default function OrdersPage() {
                       <div><StatusBadge status={orderDetail.paymentStatus} /></div>
                     </div>
                   </div>
+                  {refund.isSuccess ? <p role="status">{refund.data.message}</p> :
+                    orderDetail.paymentMethod === 'VNPAY' && orderDetail.paymentStatus === 'PAID' &&
+                    ['SUCCESS','CANCELLED','FAILED'].includes(orderDetail.status) && (
+                      <div className="form-group">
+                        <label htmlFor="refund-reason" className="form-label">Reason for full wallet refund</label>
+                        <input id="refund-reason" className="input" value={reason} maxLength={500} onChange={e => setReason(e.target.value)} />
+                        <button className="btn btn-danger" disabled={!reason.trim() || refund.isPending} onClick={() => setConfirmRefund(true)}>
+                          Refund to customer wallet
+                        </button>
+                      </div>
+                    )}
                </div>
-             ) : <p>Order not found</p>}
+             ) : <p>Unable to load order details</p>}
              <div className="modal-footer" style={{ marginTop: 24 }}>
                 <button className="btn btn-primary" onClick={() => setViewOrderId(null)}>Close</button>
              </div>
           </div>
         </div>
+      )}
+
+      {confirmRefund && orderDetail && (
+        <ConfirmModal title="Confirm wallet refund"
+          message={`Credit ${formatCurrency(orderDetail.totalAmount)} to ${orderDetail.customerName ?? orderDetail.customerUserId} for ${orderDetail.orderCode}? This leaves merchant and driver credits unchanged.`}
+          onConfirm={() => refund.mutate({ id: orderDetail.orderId, reason: reason.trim() })}
+          onCancel={() => { if (!refund.isPending) setConfirmRefund(false); }}
+          loading={refund.isPending} danger />
       )}
 
       {selectedOrder && (
@@ -202,12 +247,15 @@ export default function OrdersPage() {
             <div className="form-group">
               <label className="form-label" htmlFor="new-status-select">New Status</label>
               <select id="new-status-select" className="select" value={editStatus} onChange={(e) => setEditStatus(e.target.value)}>
-                {STATUS_OPTIONS.slice(1).map((s) => <option key={s} value={s}>{s}</option>)}
+                <option value="">Select a status</option>
+                {transitions[selectedOrder.status].map((s) => <option key={s} value={s}>{s}</option>)}
               </select>
             </div>
+            {selectedOrder.status === 'ACCEPTED' && <p>Use Delivery Batches to assign a driver.</p>}
+            {editStatus === 'DELIVERING' && <p>Confirm pickup before saving. The merchant will be credited and COD orders will debit the driver’s advance wallet.</p>}
             <div className="modal-footer">
               <button className="btn btn-ghost" onClick={() => setSelectedOrder(null)}>Cancel</button>
-              <button className="btn btn-primary" onClick={handleUpdateStatus} disabled={mutStatus.isPending}>
+              <button className="btn btn-primary" onClick={handleUpdateStatus} disabled={!editStatus || mutStatus.isPending}>
                 {mutStatus.isPending ? 'Updating…' : 'Save Changes'}
               </button>
             </div>

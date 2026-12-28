@@ -1,53 +1,35 @@
 import { api } from './client';
 
-export interface DeliveryOrder {
-  id: string;
-  orderCode: string;
+export interface Batch {
+  batchId: string;
+  driverUserId: string;
   status: string;
-  paymentStatus: string;
-  totalAmount: number;
+  totalDistanceMeters?: number;
+  totalDurationSeconds?: number;
+  createdAt: string;
+  startedAt?: string;
+  completedAt?: string;
+  items: {
+    id: string;
+    orderId: string;
+    pickupIndex: number;
+    deliveryIndex: number;
+    actualPickupAt?: string;
+    actualDeliveryAt?: string;
+    estimatedPickupAt?: string;
+    estimatedDeliveryAt?: string;
+    itemStatus: string;
+  }[];
 }
 
-interface RawDeliveryOrder {
-  orderId: string;
-  orderCode: string;
-  status: string;
-  paymentStatus: string;
-  totalAmount: number;
+interface Cycle {
+  batchesCreated: number;
+  ordersAssigned: number;
+  singleAssigned: number;
+  droppedOrders: number;
+  solverTimeMs: number;
 }
 
-const normalizeDeliveryOrder = (raw: RawDeliveryOrder): DeliveryOrder => ({
-  id: raw.orderId,
-  orderCode: raw.orderCode,
-  status: raw.status,
-  paymentStatus: raw.paymentStatus,
-  totalAmount: raw.totalAmount,
-});
-
-export const getDeliveryOrders = () =>
-  api.get<{ data: RawDeliveryOrder[] }>('/delivery/orders/assignments').then((res) => ({
-    ...res,
-    data: {
-      ...res.data,
-      data: (res.data?.data ?? []).map(normalizeDeliveryOrder),
-    },
-  }));
-
-export const updateDeliveryStatus = (orderId: string, status: string) =>
-  api.patch<{ data: DeliveryOrder }>(`/delivery/orders/${orderId}/status`, { status }).then((res) => ({
-    ...res,
-    data: {
-      ...res.data,
-      data: {
-        ...res.data.data,
-        id: (res.data.data as unknown as RawDeliveryOrder).orderId ?? orderId,
-      },
-    },
-  }));
-
-export const updateDeliveryLocation = (orderId: string, latitude: number, longitude: number, recordedAt?: string) =>
-  api.post(`/delivery/orders/${orderId}/tracking-points`, {
-    lat: latitude,
-    lng: longitude,
-    recordedAt,
-  });
+export const listBatches = () => api.get<{ data: Batch[] }>('/admin/batches');
+export const getBatch = (id: string) => api.get<{ data: Batch }>(`/admin/batches/${id}`);
+export const triggerCycle = () => api.post<{ data: Cycle }>('/admin/batches/trigger-cycle');
