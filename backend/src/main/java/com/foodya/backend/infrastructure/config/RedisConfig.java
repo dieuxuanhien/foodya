@@ -4,6 +4,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
+import org.springframework.data.redis.connection.RedisPassword;
 import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
@@ -28,8 +29,16 @@ public class RedisConfig {
     public LettuceConnectionFactory redisConnectionFactory(
             @Value("${spring.data.redis.host:localhost}") String host,
             @Value("${spring.data.redis.port:6379}") int port,
+            @Value("${spring.data.redis.username:}") String username,
+            @Value("${spring.data.redis.password:}") String password,
             @Value("${spring.data.redis.timeout:2s}") Duration timeout) {
         RedisStandaloneConfiguration standalone = new RedisStandaloneConfiguration(host, port);
+        if (username != null && !username.isBlank()) {
+            standalone.setUsername(username);
+        }
+        if (password != null && !password.isBlank()) {
+            standalone.setPassword(RedisPassword.of(password));
+        }
         LettuceClientConfiguration client = LettuceClientConfiguration.builder()
                 .commandTimeout(timeout)
                 .shutdownTimeout(Duration.ofMillis(200))

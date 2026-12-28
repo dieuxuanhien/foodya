@@ -54,9 +54,9 @@ public class PaymentController {
                 RequestTrace.from(httpRequest)));
     }
 
-    @Operation(summary = "Refund a paid order",
-            description = "Admin action: refunds the most recent completed VNPAY payment for the order in full. "
-                    + "Idempotent; returns refunded=false with a message when the gateway rejects it.")
+    @Operation(summary = "Refund a completed online payment to the customer's Foodya wallet",
+            description = "For cancelled, failed or delivered orders. Credits the full confirmed amount once. "
+                    + "Bank transfers are recorded separately on withdrawal.")
     @PostMapping("/api/v1/admin/orders/{orderId}/refund")
     public ResponseEntity<ApiSuccessResponse<PaymentUseCase.PaymentRefundView>> refund(
             @PathVariable UUID orderId,
@@ -65,7 +65,7 @@ public class PaymentController {
             HttpServletRequest httpRequest) {
         String reason = body == null ? null : body.get("reason");
         PaymentUseCase.PaymentRefundView view = paymentUseCase.refundOrder(
-                orderId, CurrentUser.userId(authentication).toString(), clientIp(httpRequest),
+                orderId, CurrentUser.userId(authentication).toString(),
                 reason == null || reason.isBlank() ? "admin refund" : reason);
         return ResponseEntity.ok(ApiSuccessResponse.of(view, RequestTrace.from(httpRequest)));
     }
@@ -84,7 +84,7 @@ public class PaymentController {
         if (PaymentUseCase.AMOUNT_MISMATCH.equals(result.status())) {
             return ResponseEntity.ok(ipn("04", "Invalid amount"));
         }
-        if (!result.success() && result.orderId() == null) {
+        if (!result.success() && result.orderId() == null && result.status() == null) {
             return ResponseEntity.ok(ipn("01", "Order not found"));
         }
         return ResponseEntity.ok(ipn("00", "Confirm Success"));
@@ -96,10 +96,12 @@ public class PaymentController {
             @RequestParam Map<String, String> params, HttpServletRequest httpRequest) {
         PaymentUseCase.PaymentCallbackResult result = paymentUseCase.handleCallback(new HashMap<>(params));
         Map<String, String> body = new HashMap<>();
-        body.put("status", result.success() ? "SUCCESS" : "FAILED");
+        body.put("status", result.verified() && "REFUNDED".equals(result.status())
+                ? "REFUNDED" : result.success() ? "SUCCESS" : "FAILED");
         body.put("orderId", result.orderId() == null ? "" : result.orderId().toString());
         body.put("transactionRef", result.transactionRef() == null ? "" : result.transactionRef());
         body.put("responseCode", result.responseCode() == null ? "" : result.responseCode());
+        body.put("transactionStatus", result.status() == null ? "" : result.status());
         return ResponseEntity.ok(ApiSuccessResponse.of(body, RequestTrace.from(httpRequest)));
     }
 

@@ -2,12 +2,13 @@ import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Save, X } from 'lucide-react';
 import axios from 'axios';
-import { getSystemParams, putSystemParam, type SystemParam } from '../api/system-params';
-import { PageHeader, LoadingCenter, EmptyState, formatDate } from '../components/ui';
+import { getSystemParams, putSystemParam, patchSystemParam, rebuildCatalog, type SystemParam } from '../api/system-params';
+import { PageHeader, ConfirmModal, LoadingCenter, EmptyState, formatDate } from '../components/ui';
 
 export default function SystemParamsPage() {
   const qc = useQueryClient();
   const [editingKey, setEditingKey] = useState<string | null>(null);
+  const [description, setDescription] = useState('');
   const [editValue, setEditValue] = useState('');
 
   const { data, isLoading } = useQuery({
@@ -15,30 +16,43 @@ export default function SystemParamsPage() {
     queryFn: getSystemParams,
   });
 
-  const mutPut = useMutation({
+  const saveParameter = useMutation({
     mutationFn: (p: { key: string; param: SystemParam }) =>
-      putSystemParam(p.key, {
-        valueType: p.param.valueType,
-        value: editValue,
-        runtimeApplicable: p.param.runtimeApplicable,
-        description: p.param.description,
-      }),
+      description === (p.param.description ?? '')
+        ? patchSystemParam(p.key, { value: editValue })
+        : putSystemParam(p.key, {
+            valueType: p.param.valueType,
+            value: editValue,
+            runtimeApplicable: p.param.runtimeApplicable,
+            description,
+          }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['admin-system-params'] });
       setEditingKey(null);
     },
   });
 
+  const [confirmRebuild, setConfirmRebuild] = useState(false);
+  const rebuild = useMutation({
+    mutationFn: rebuildCatalog,
+    onSuccess: () => setConfirmRebuild(false),
+  });
+  const job = rebuild.data?.data.data;
   const params = data?.data?.data ?? [];
-  const putErrorMessage = axios.isAxiosError(mutPut.error)
-    ? mutPut.error.response?.data?.message ?? mutPut.error.message
-    : mutPut.error
+  const putErrorMessage = axios.isAxiosError(saveParameter.error)
+    ? saveParameter.error.response?.data?.message ?? saveParameter.error.message
+    : saveParameter.error
       ? 'Failed to update parameter'
       : '';
 
   return (
     <div className="page-content">
-      <PageHeader title="System Parameters" subtitle="Configure global platform settings and AI limits" />
+      <PageHeader title="System Parameters" subtitle="Configure global platform settings and AI limits"
+        actions={<button className="btn btn-primary" onClick={() => setConfirmRebuild(true)}>Rebuild AI catalog</button>}/>
+      {job && <p className="card-header" role="status">Rebuild {job.status === 'ACCEPTED' ? 'queued' : 'already running'} · Job {job.jobId}</p>}
+      {confirmRebuild && <ConfirmModal title="Rebuild AI catalog?"
+        message="This starts a background indexing job and may use the configured embedding provider."
+        onCancel={() => setConfirmRebuild(false)} onConfirm={() => rebuild.mutate()} loading={rebuild.isPending} />}
 
       <div className="card">
         {isLoading ? <LoadingCenter /> : params.length === 0 ? (
@@ -73,8 +87,8 @@ export default function SystemParamsPage() {
                             />
                             <button
                               className="btn btn-success btn-sm btn-icon"
-                              onClick={() => mutPut.mutate({ key: p.key, param: p })}
-                              disabled={mutPut.isPending}
+                              onClick={() => saveParameter.mutate({ key: p.key, param: p })}
+                              title="Save parameter" disabled={saveParameter.isPending || !editValue.trim()}
                             >
                               <Save size={13} />
                             </button>
@@ -96,6 +110,7 @@ export default function SystemParamsPage() {
                               if (!p.runtimeApplicable) return;
                               setEditingKey(p.key);
                               setEditValue(p.value);
+                              setDescription(p.description ?? '');
                             }}
                             title={p.runtimeApplicable ? 'Click to edit' : 'Non-runtime parameter (requires controlled restart/redeploy)'}
                           >
@@ -105,7 +120,10 @@ export default function SystemParamsPage() {
                       </td>
                       <td className="text-muted text-sm">{p.valueType}</td>
                       <td>{p.runtimeApplicable ? <span className="badge badge-success">Yes</span> : <span className="badge badge-muted">No</span>}</td>
-                      <td className="text-muted text-sm" style={{ maxWidth: 200, whiteSpace: 'normal' }}>{p.description}</td>
+                      <td className="text-muted text-sm" style={{ maxWidth: 200, whiteSpace: 'normal' }}>{isEditing ? (
+                        <textarea aria-label="Parameter description" className="input" maxLength={1024}
+                          value={description} onChange={e => setDescription(e.target.value)}/>
+                      ) : p.description}</td>
                       <td className="text-muted text-sm">{formatDate(p.updatedAt)}</td>
                     </tr>
                   );

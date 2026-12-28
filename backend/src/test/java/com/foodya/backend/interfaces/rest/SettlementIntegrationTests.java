@@ -1,6 +1,11 @@
 package com.foodya.backend.interfaces.rest;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import com.foodya.backend.application.ports.out.WalletPort;
+import com.foodya.backend.application.ports.out.PaymentTransactionPort;
+import com.foodya.backend.domain.entities.PaymentTransaction;
+import com.foodya.backend.domain.value_objects.PaymentGateway;
+import org.springframework.transaction.annotation.Transactional;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.foodya.backend.application.ports.out.GeoPort;
 import com.foodya.backend.application.ports.out.TokenPort;
@@ -19,11 +24,7 @@ import com.foodya.backend.infrastructure.mapper.UserAccountMapper;
 import com.foodya.backend.infrastructure.persistence.models.UserAccountPersistenceModel;
 import com.foodya.backend.infrastructure.repository.OrderRepository;
 import com.foodya.backend.infrastructure.repository.RestaurantRepository;
-import com.foodya.backend.infrastructure.repository.SettlementLineRepository;
-import com.foodya.backend.infrastructure.repository.SettlementRepository;
 import com.foodya.backend.infrastructure.repository.UserAccountRepository;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -34,8 +35,6 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Random;
 import java.util.UUID;
 
@@ -45,10 +44,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/**
- * Settlement flow end to end on the real queries: orders -> outstanding balance -> Done -> history.
- * Assertions look payees up by id, so rows left behind by other test classes cannot interfere.
- */
+/** The historical settlement ledger is read-only. New payments go through wallets. */
+@Transactional
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
@@ -63,191 +60,157 @@ class SettlementIntegrationTests {
     @Autowired private UserAccountRepository userAccountRepository;
     @Autowired private RestaurantRepository restaurantRepository;
     @Autowired private OrderRepository orderRepository;
-    @Autowired private SettlementRepository settlementRepository;
-    @Autowired private SettlementLineRepository settlementLineRepository;
+    @Autowired private WalletPort wallets;
+    @Autowired private PaymentTransactionPort payments;
     @Autowired private TokenPort tokenService;
     @Autowired private GeoPort geoService;
 
-    private final List<UUID> orderIds = new ArrayList<>();
-    private final List<UUID> restaurantIds = new ArrayList<>();
-    private final List<UUID> userIds = new ArrayList<>();
-
-    @BeforeEach
-    void clearLedger() {
-        settlementLineRepository.deleteAll();
-        settlementRepository.deleteAll();
-    }
-
-    @AfterEach
-    void cleanUp() {
-        settlementLineRepository.deleteAll();
-        settlementRepository.deleteAll();
-        orderRepository.deleteAllById(orderIds);
-        restaurantRepository.deleteAllById(restaurantIds);
-        userAccountRepository.deleteAllById(userIds);
-        orderIds.clear();
-        restaurantIds.clear();
-        userIds.clear();
-    }
-
-    // ---------------------------------------------------------------- merchant
-
     @Test
-    void merchantBalanceIsSubtotalMinusCommissionAndDoneClearsIt() throws Exception {
+    void oldPayoutAndBalanceEndpointsCannotDoublePayWalletEarnings() throws Exception {
         UserAccount admin = seedUser("admin", UserRole.ADMIN);
         UserAccount merchant = seedUser("merchant", UserRole.MERCHANT);
-        UserAccount customer = seedUser("customer", UserRole.CUSTOMER);
         UserAccount driver = seedUser("driver", UserRole.DELIVERY);
-        Restaurant restaurant = seedRestaurant(merchant);
-        seedOrder(customer, restaurant, driver, OrderStatus.SUCCESS, PaymentMethod.VNPAY, PaymentStatus.PAID, "100000", "15000", "15000");
-        seedOrder(customer, restaurant, driver, OrderStatus.SUCCESS, PaymentMethod.COD, PaymentStatus.PAID, "100000", "15000", "15000");
-        seedOrder(customer, restaurant, driver, OrderStatus.DELIVERING, PaymentMethod.COD, PaymentStatus.UNPAID, "100000", "15000", "15000");
-        String adminToken = token(admin);
-
-        JsonNode before = pendingEntry("MERCHANT", merchant.getId(), adminToken);
-        assertThat(before).as("merchant with delivered orders is listed").isNotNull();
-        assertThat(before.get("orderCount").asInt()).as("the undelivered order is excluded").isEqualTo(2);
-        assertThat(before.get("grossAmount").decimalValue()).isEqualByComparingTo("200000");
-        assertThat(before.get("platformFeeAmount").decimalValue()).isEqualByComparingTo("30000");
-        assertThat(before.get("netAmount").decimalValue()).isEqualByComparingTo("170000");
-        assertThat(before.get("direction").asText()).isEqualTo("PAYOUT");
-
+        String auth = "Bearer " + token(admin);
+        mockMvc.perform(get("/api/v1/admin/settlements/pending").param("payeeType", "MERCHANT")
+                        .header("Authorization", auth)).andExpect(status().isUnprocessableEntity());
+        mockMvc.perform(get("/api/v1/admin/settlements/pending/DRIVER/{id}", driver.getId())
+                        .header("Authorization", auth)).andExpect(status().isUnprocessableEntity());
         mockMvc.perform(post("/api/v1/admin/settlements/MERCHANT/{id}/settle", merchant.getId())
-                        .header("Authorization", "Bearer " + adminToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"expectedNetAmount\":170000,\"note\":\"week 45\"}"))
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.data.settlement.direction").value("PAYOUT"))
-                .andExpect(jsonPath("$.data.settlement.netAmount").value(170000))
-                .andExpect(jsonPath("$.data.settlement.settledBy").value(admin.getId().toString()))
-                .andExpect(jsonPath("$.data.lines.length()").value(2));
-
-        assertThat(pendingEntry("MERCHANT", merchant.getId(), adminToken))
-                .as("a settled merchant no longer has an outstanding balance").isNull();
-        mockMvc.perform(get("/api/v1/admin/settlements/pending/MERCHANT/{id}", merchant.getId())
-                        .header("Authorization", "Bearer " + adminToken))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.orderCount").value(0))
-                .andExpect(jsonPath("$.data.netAmount").value(0));
-
-        mockMvc.perform(get("/api/v1/admin/settlements")
-                        .param("payeeType", "MERCHANT").param("payeeUserId", merchant.getId().toString())
-                        .header("Authorization", "Bearer " + adminToken))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(1))
-                .andExpect(jsonPath("$.data[0].note").value("week 45"));
-
-        mockMvc.perform(post("/api/v1/admin/settlements/MERCHANT/{id}/settle", merchant.getId())
-                        .header("Authorization", "Bearer " + adminToken))
-                .andExpect(status().isUnprocessableEntity());
+                        .header("Authorization", auth)).andExpect(status().isUnprocessableEntity());
+        mockMvc.perform(get("/api/v1/admin/settlements").param("payeeType", "MERCHANT")
+                        .param("payeeUserId", merchant.getId().toString()).header("Authorization", auth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data").isEmpty());
     }
 
     @Test
-    void refundedOrdersAreNotPaidToTheMerchantButTheDriverIsStillPaid() throws Exception {
+    void codPickupDebitsAdvanceOnlyOnceAndFailureRestoresItWithoutReversingMerchant() throws Exception {
         UserAccount admin = seedUser("admin", UserRole.ADMIN);
         UserAccount merchant = seedUser("merchant", UserRole.MERCHANT);
-        UserAccount customer = seedUser("customer", UserRole.CUSTOMER);
         UserAccount driver = seedUser("driver", UserRole.DELIVERY);
+        UserAccount customer = seedUser("customer", UserRole.CUSTOMER);
         Restaurant restaurant = seedRestaurant(merchant);
-        seedOrder(customer, restaurant, driver, OrderStatus.SUCCESS, PaymentMethod.VNPAY, PaymentStatus.REFUNDED, "100000", "15000", "15000");
-        String adminToken = token(admin);
+        Order order = seedOrder(customer, restaurant, driver, OrderStatus.PREPARING, PaymentMethod.COD,
+                PaymentStatus.UNPAID, "100000", "15000", "15000");
+        String ref = UUID.randomUUID().toString();
+        wallets.createAdvanceTopUp(driver.getId(), UUID.randomUUID(), new BigDecimal("120000"), ref);
+        wallets.completeTopUp(ref, new BigDecimal("120000"), "BANK-" + ref);
+        transition(admin, order, "DELIVERING");
+        transition(admin, order, "DELIVERING");
+        balance(driver, "ADVANCE", "20000");
+        balance(merchant, "MERCHANT", "85000");
+        transition(admin, order, "FAILED");
+        balance(driver, "ADVANCE", "120000");
+        balance(merchant, "MERCHANT", "85000");
 
-        assertThat(pendingEntry("MERCHANT", merchant.getId(), adminToken)).isNull();
-        JsonNode driverEntry = pendingEntry("DRIVER", driver.getId(), adminToken);
-        assertThat(driverEntry).isNotNull();
-        assertThat(driverEntry.get("netAmount").decimalValue()).isEqualByComparingTo("15000");
+        Order next = seedOrder(customer, restaurant, driver, OrderStatus.PREPARING, PaymentMethod.COD,
+                PaymentStatus.UNPAID, "100000", "15000", "15000");
+        transition(admin, next, "DELIVERING");
+        transition(admin, next, "SUCCESS");
+        balance(driver, "ADVANCE", "20000");
+        balance(driver, "MAIN", "0");
+        balance(merchant, "MERCHANT", "170000");
     }
 
     @Test
-    void settlingWithAStaleAmountIsRejectedAndNothingIsRecorded() throws Exception {
+    void insufficientAdvancePreventsPickup() throws Exception {
         UserAccount admin = seedUser("admin", UserRole.ADMIN);
-        UserAccount merchant = seedUser("merchant", UserRole.MERCHANT);
-        UserAccount customer = seedUser("customer", UserRole.CUSTOMER);
-        Restaurant restaurant = seedRestaurant(merchant);
-        seedOrder(customer, restaurant, null, OrderStatus.SUCCESS, PaymentMethod.COD, PaymentStatus.PAID, "100000", "15000", "15000");
-        String adminToken = token(admin);
-
-        mockMvc.perform(post("/api/v1/admin/settlements/MERCHANT/{id}/settle", merchant.getId())
-                        .header("Authorization", "Bearer " + adminToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"expectedNetAmount\":1}"))
+        UserAccount driver = seedUser("driver", UserRole.DELIVERY);
+        Order order = seedOrder(seedUser("customer", UserRole.CUSTOMER), seedRestaurant(seedUser("merchant", UserRole.MERCHANT)),
+                driver, OrderStatus.PREPARING, PaymentMethod.COD, PaymentStatus.UNPAID, "100000", "15000", "15000");
+        mockMvc.perform(patch("/api/v1/admin/orders/{id}/status", order.getId())
+                        .header("Authorization", "Bearer " + token(admin))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"DELIVERING\"}"))
                 .andExpect(status().isConflict());
-
-        assertThat(settlementRepository.count()).isZero();
-        assertThat(pendingEntry("MERCHANT", merchant.getId(), adminToken)).isNotNull();
+        assertThat(orderRepository.findById(order.getId()).orElseThrow().getStatus()).isEqualTo(OrderStatus.PREPARING);
     }
 
-    // ------------------------------------------------------------------ driver
-
     @Test
-    void aDriverHoldingCodCashOwesThePlatformTheDifference() throws Exception {
+    void onlineOrderCreditsMerchantThenDriverAndRefundsCustomerOnceWithPartialBankPayout() throws Exception {
         UserAccount admin = seedUser("admin", UserRole.ADMIN);
         UserAccount merchant = seedUser("merchant", UserRole.MERCHANT);
         UserAccount customer = seedUser("customer", UserRole.CUSTOMER);
         UserAccount driver = seedUser("driver", UserRole.DELIVERY);
-        Restaurant restaurant = seedRestaurant(merchant);
-        // total 115,000 collected in cash, of which the driver keeps their 15,000 delivery fee
-        seedOrder(customer, restaurant, driver, OrderStatus.SUCCESS, PaymentMethod.COD, PaymentStatus.PAID, "100000", "15000", "15000");
-        String adminToken = token(admin);
-
-        JsonNode entry = pendingEntry("DRIVER", driver.getId(), adminToken);
-        assertThat(entry.get("direction").asText()).isEqualTo("COLLECTION");
-        assertThat(entry.get("cashCollectedAmount").decimalValue()).isEqualByComparingTo("115000");
-        assertThat(entry.get("netAmount").decimalValue()).isEqualByComparingTo("100000");
-
-        mockMvc.perform(post("/api/v1/admin/settlements/DRIVER/{id}/settle", driver.getId())
-                        .header("Authorization", "Bearer " + adminToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"expectedNetAmount\":100000,\"note\":\"cash handed in\"}"))
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.data.settlement.direction").value("COLLECTION"));
-
-        mockMvc.perform(get("/api/v1/delivery/settlements").header("Authorization", "Bearer " + token(driver)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(1))
-                .andExpect(jsonPath("$.data[0].direction").value("COLLECTION"));
+        Order order = seedOrder(customer, seedRestaurant(merchant), driver, OrderStatus.PREPARING,
+                PaymentMethod.VNPAY, PaymentStatus.PAID, "100000", "15000", "15000");
+        PaymentTransaction txn = PaymentTransaction.create(order.getId(), PaymentMethod.VNPAY, PaymentGateway.VNPAY,
+                "ORDER" + System.nanoTime(), 115000L, "https://example.test", "127.0.0.1");
+        txn.markProcessing("https://example.test");
+        txn.complete("BANK" + System.nanoTime(), "ok");
+        payments.save(txn);
+        transition(admin, order, "DELIVERING");
+        balance(merchant, "MERCHANT", "85000");
+        balance(driver, "MAIN", "0");
+        transition(admin, order, "SUCCESS");
+        balance(driver, "MAIN", "15000");
+        String auth = "Bearer " + token(admin);
+        for (int i = 0; i < 2; i++) {
+            mockMvc.perform(post("/api/v1/admin/orders/{id}/refund", order.getId())
+                            .header("Authorization", auth).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"reason\":\"customer complaint\"}"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.refunded").value(true));
+        }
+        balance(customer, "CUSTOMER", "115000");
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(
+                        "/api/v1/admin/users/{id}", customer.getId()).header("Authorization", auth))
+                .andExpect(status().isConflict());
+        mockMvc.perform(get("/api/v1/admin/wallets/{id}/transactions", customer.getId())
+                        .param("walletType", "CUSTOMER").header("Authorization", auth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].paymentTransactionId").value(txn.getId().toString()));
+        mockMvc.perform(get("/api/v1/admin/wallets").param("ownerRole", "CUSTOMER").header("Authorization", auth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].walletType").value("CUSTOMER"));
+        String id = withdraw(customer, "customer", "customer-1");
+        assertThat(withdraw(customer, "customer", "customer-1")).isEqualTo(id);
+        balance(customer, "CUSTOMER", "105000");
+        String url = "/api/v1/admin/wallet-withdrawals/" + id;
+        mockMvc.perform(post(url + "/begin-transfer").header("Authorization", auth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("PROCESSING"));
+        for (int i = 0; i < 2; i++) {
+            mockMvc.perform(post(url + "/pay").header("Authorization", auth)
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"bankTransactionId\":\"TRANSFER-001\"}"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("PAID"))
+                    .andExpect(jsonPath("$.data.receiptId").isNotEmpty())
+                    .andExpect(jsonPath("$.data.ownerUserId").value(customer.getId().toString()))
+                    .andExpect(jsonPath("$.data.accountNumber").value("001122"))
+                    .andExpect(jsonPath("$.data.processedBy").value(admin.getId().toString()))
+                    .andExpect(jsonPath("$.data.bankTransactionId").value("TRANSFER-001"));
+        }
+        balance(customer, "CUSTOMER", "105000");
+        String merchantRequest = withdraw(merchant, "merchant", "merchant-1");
+        mockMvc.perform(post("/api/v1/admin/wallet-withdrawals/{id}/reject", merchantRequest)
+                        .header("Authorization", auth).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"unknown account\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("REJECTED"));
+        balance(merchant, "MERCHANT", "85000");
+        String driverRequest = withdraw(driver, "delivery", "driver-1");
+        mockMvc.perform(post("/api/v1/delivery/wallet/withdrawals/{id}/cancel", driverRequest)
+                        .header("Authorization", "Bearer " + token(driver)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("CANCELLED"));
+        balance(driver, "MAIN", "15000");
     }
 
-    @Test
-    void driverBalanceNetsOnlineEarningsAgainstCodCash() throws Exception {
-        UserAccount admin = seedUser("admin", UserRole.ADMIN);
-        UserAccount merchant = seedUser("merchant", UserRole.MERCHANT);
-        UserAccount customer = seedUser("customer", UserRole.CUSTOMER);
-        UserAccount driver = seedUser("driver", UserRole.DELIVERY);
-        Restaurant restaurant = seedRestaurant(merchant);
-        seedOrder(customer, restaurant, driver, OrderStatus.SUCCESS, PaymentMethod.VNPAY, PaymentStatus.PAID, "100000", "15000", "15000");
-        seedOrder(customer, restaurant, driver, OrderStatus.SUCCESS, PaymentMethod.VNPAY, PaymentStatus.PAID, "100000", "15000", "15000");
-        seedOrder(customer, restaurant, driver, OrderStatus.SUCCESS, PaymentMethod.COD, PaymentStatus.PAID, "100000", "15000", "15000");
-
-        // earned 3 x 15,000 = 45,000; holds 115,000 cash -> owes 70,000
-        JsonNode entry = pendingEntry("DRIVER", driver.getId(), token(admin));
-        assertThat(entry.get("orderCount").asInt()).isEqualTo(3);
-        assertThat(entry.get("direction").asText()).isEqualTo("COLLECTION");
-        assertThat(entry.get("netAmount").decimalValue()).isEqualByComparingTo("70000");
+    private String withdraw(UserAccount owner, String route, String key) throws Exception {
+        String body = mockMvc.perform(post("/api/v1/" + route + "/wallet/withdrawals")
+                        .header("Authorization", "Bearer " + token(owner)).header("Idempotency-Key", key)
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"amount":10000,"bankCode":"TEST","bankName":"Test Bank",
+                                 "accountName":"Test recipient","accountNumber":"001122"}
+                                """))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        return objectMapper.readTree(body).at("/data/requestId").asText();
     }
 
-    // ------------------------------------------------------------- access rules
+    private void balance(UserAccount owner, String type, String amount) {
+        assertThat(wallets.listAccounts(null, owner.getId()).stream()
+                .filter(w -> type.equals(w.walletType())).findFirst().orElseThrow().balance())
+                .isEqualByComparingTo(amount);
+    }
 
-    @Test
-    void merchantsAndDriversSeeOnlyTheirOwnBalance() throws Exception {
-        UserAccount merchant = seedUser("merchant", UserRole.MERCHANT);
-        UserAccount otherMerchant = seedUser("merchant-other", UserRole.MERCHANT);
-        UserAccount customer = seedUser("customer", UserRole.CUSTOMER);
-        UserAccount driver = seedUser("driver", UserRole.DELIVERY);
-        Restaurant restaurant = seedRestaurant(merchant);
-        seedOrder(customer, restaurant, driver, OrderStatus.SUCCESS, PaymentMethod.VNPAY, PaymentStatus.PAID, "100000", "15000", "15000");
-
-        mockMvc.perform(get("/api/v1/merchant/settlements/pending").header("Authorization", "Bearer " + token(merchant)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.netAmount").value(85000))
-                .andExpect(jsonPath("$.data.orderCount").value(1));
-        mockMvc.perform(get("/api/v1/merchant/settlements/pending").header("Authorization", "Bearer " + token(otherMerchant)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.orderCount").value(0));
-        mockMvc.perform(get("/api/v1/delivery/settlements/pending").header("Authorization", "Bearer " + token(driver)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.netAmount").value(15000))
-                .andExpect(jsonPath("$.data.direction").value("PAYOUT"));
+    private void transition(UserAccount admin, Order order, String target) throws Exception {
+        mockMvc.perform(patch("/api/v1/admin/orders/{id}/status", order.getId())
+                        .header("Authorization", "Bearer " + token(admin)).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"" + target + "\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value(target));
     }
 
     @Test
@@ -274,19 +237,6 @@ class SettlementIntegrationTests {
 
     // ----------------------------------------------------------------- helpers
 
-    private JsonNode pendingEntry(String payeeType, UUID payeeId, String token) throws Exception {
-        String body = mockMvc.perform(get("/api/v1/admin/settlements/pending").param("payeeType", payeeType)
-                        .header("Authorization", "Bearer " + token))
-                .andExpect(status().isOk())
-                .andReturn().getResponse().getContentAsString();
-        for (JsonNode node : objectMapper.readTree(body).get("data")) {
-            if (payeeId.toString().equals(node.get("payeeUserId").asText())) {
-                return node;
-            }
-        }
-        return null;
-    }
-
     private String token(UserAccount user) {
         return tokenService.issueAccessToken(user, UUID.randomUUID().toString());
     }
@@ -302,7 +252,6 @@ class SettlementIntegrationTests {
         user.setStatus(UserStatus.ACTIVE);
         user.setPasswordHash("$2a$10$abcdefghijklmnopqrstuv");
         UserAccount saved = new UserAccountMapper().toDomain(userAccountRepository.save(user));
-        userIds.add(saved.getId());
         return saved;
     }
 
@@ -320,7 +269,6 @@ class SettlementIntegrationTests {
         restaurant.setOpen(true);
         restaurant.setMaxDeliveryKm(new BigDecimal("8.0"));
         Restaurant saved = restaurantMapper.toDomain(restaurantRepository.save(restaurantMapper.toPersistence(restaurant)));
-        restaurantIds.add(saved.getId());
         return saved;
     }
 
@@ -351,8 +299,7 @@ class SettlementIntegrationTests {
         if (status == OrderStatus.SUCCESS) {
             order.setCompletedAt(OffsetDateTime.now());
         }
-        Order saved = orderMapper.toDomain(orderRepository.save(orderMapper.toPersistence(order)));
-        orderIds.add(saved.getId());
+        Order saved = orderMapper.toDomain(orderRepository.saveAndFlush(orderMapper.toPersistence(order)));
         return saved;
     }
 }

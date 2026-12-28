@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Search, CheckCircle, XCircle, Trash2, Edit2, Plus, UtensilsCrossed } from 'lucide-react';
 import {
-  getRestaurants, approveRestaurant, rejectRestaurant, deleteRestaurant, createRestaurant, updateRestaurant,
+  getRestaurant, getRestaurants, approveRestaurant, rejectRestaurant, deleteRestaurant, createRestaurant, updateRestaurant,
   type Restaurant,
 } from '../api/restaurants';
 import { PageHeader, LoadingCenter, EmptyState, StatusBadge, Pagination, ConfirmModal } from '../components/ui';
@@ -28,6 +28,13 @@ export default function RestaurantsPage() {
     queryFn: () => getRestaurants(search || undefined, statusFilter || undefined, page, 20),
   });
 
+  const edit = useMutation({
+    mutationFn: getRestaurant,
+    onSuccess: response => {
+      setSelectedRestaurant(response.data.data);
+      setShowFormModal(true);
+    },
+  });
   const mutApprove = useMutation({ mutationFn: (id: string) => approveRestaurant(id), onSuccess: () => { qc.invalidateQueries({ queryKey: ['admin-restaurants'] }); setAction(null); } });
   const mutReject = useMutation({ mutationFn: (id: string) => rejectRestaurant(id), onSuccess: () => { qc.invalidateQueries({ queryKey: ['admin-restaurants'] }); setAction(null); } });
   const mutDelete = useMutation({ mutationFn: (id: string) => deleteRestaurant(id), onSuccess: () => { qc.invalidateQueries({ queryKey: ['admin-restaurants'] }); setAction(null); } });
@@ -113,10 +120,10 @@ export default function RestaurantsPage() {
                         <button className="btn btn-ghost btn-sm btn-icon" title="Manage Menu" onClick={() => nav(`/menu-items?restaurantId=${r.id}`)}>
                           <UtensilsCrossed size={13} />
                         </button>
-                        <button className="btn btn-ghost btn-sm btn-icon" title="Edit" onClick={() => { setSelectedRestaurant(r); setShowFormModal(true); }}>
+                        <button className="btn btn-ghost btn-sm btn-icon" title="Edit" disabled={edit.isPending} onClick={() => edit.mutate(r.id)}>
                           <Edit2 size={13} />
                         </button>
-                        {(r.status === 'PENDING' || r.status === 'PENDING_APPROVAL') && (
+                        {r.status === 'PENDING' && (
                           <>
                             <button id={`approve-${r.id}`} className="btn btn-success btn-sm btn-icon" title="Approve" onClick={() => setAction({ type: 'approve', rest: r })}>
                               <CheckCircle size={13} />

@@ -8,6 +8,7 @@ import com.foodya.backend.application.ports.out.OrderManagementPort;
 import com.foodya.backend.application.ports.out.OrderPaymentPort;
 import com.foodya.backend.application.ports.out.PaymentGatewayPort;
 import com.foodya.backend.application.ports.out.PaymentTransactionPort;
+import com.foodya.backend.application.ports.out.WalletPort;
 import com.foodya.backend.domain.entities.Order;
 import com.foodya.backend.domain.entities.OrderPayment;
 import com.foodya.backend.domain.entities.PaymentTransaction;
@@ -33,6 +34,7 @@ class PaymentServiceTest {
     private OrderPaymentPort orderPaymentPort;
     private PaymentTransactionPort transactionPort;
     private PaymentGatewayPort gatewayPort;
+    private WalletPort walletPort;
     private PaymentService service;
 
     private Order order;
@@ -44,7 +46,10 @@ class PaymentServiceTest {
         orderPaymentPort = mock(OrderPaymentPort.class);
         transactionPort = mock(PaymentTransactionPort.class);
         gatewayPort = mock(PaymentGatewayPort.class);
-        service = new PaymentService(orderManagementPort, orderPaymentPort, transactionPort, gatewayPort);
+        walletPort = mock(WalletPort.class);
+        when(transactionPort.withOrderLock(any(), any())).thenAnswer(inv ->
+                inv.getArgument(1, java.util.function.Supplier.class).get());
+        service = new PaymentService(orderManagementPort, orderPaymentPort, transactionPort, gatewayPort, walletPort);
 
         order = Order.builder()
                 .orderCode("ORD-1")
@@ -160,7 +165,7 @@ class PaymentServiceTest {
     }
 
     @Test
-    void paymentArrivingAfterCancellationIsRefundedNotCredited() {
+    void paymentArrivingAfterCancellationIsCreditedToCustomerWallet() {
         Order cancelled = Order.builder()
                 .orderCode("ORD-CANCELLED")
                 .customerUserId(customerId)
@@ -178,19 +183,20 @@ class PaymentServiceTest {
         when(transactionPort.findByGatewayTxnRef("REF-LATE")).thenReturn(Optional.of(txn));
         when(gatewayPort.verifyCallback(any())).thenReturn(new PaymentVerifyResult(
                 true, true, "REF-LATE", "123", "00", new BigDecimal("65000"), "NCB"));
-        when(gatewayPort.refund(any())).thenReturn(new PaymentRefundResult(true, "00", "ok", "999"));
 
         PaymentUseCase.PaymentCallbackResult result = service.handleCallback(new HashMap<>());
 
         assertThat(result.success()).isFalse();
         assertThat(txn.getStatus()).isEqualTo(PaymentTransactionStatus.REFUNDED);
-        assertThat(cancelled.getPaymentStatus()).isEqualTo(PaymentStatus.UNPAID);
-        verify(gatewayPort).refund(argThat(r -> r.transactionRef().equals("REF-LATE")
-                && r.amount() == 65000L && "20261104120000".equals(r.transactionDate())));
+        assertThat(cancelled.getPaymentStatus()).isEqualTo(PaymentStatus.REFUNDED);
+        verify(walletPort).creditCustomerRefund(eq(customerId), eq(cancelled.getId()), eq(txn.getId()),
+                eq(BigDecimal.valueOf(65000)), eq("system"), anyString());
+        verify(gatewayPort, never()).refund(any());
     }
 
     @Test
     void refundOrderMarksTransactionAndOrderRefunded() {
+        order.setPaymentMethod(PaymentMethod.VNPAY);
         order.setPaymentStatus(PaymentStatus.PAID);
         order.setStatus(OrderStatus.CANCELLED);
 
@@ -199,11 +205,12 @@ class PaymentServiceTest {
         txn.complete("123", "ok");
         when(transactionPort.findLatestByOrderIdAndStatus(order.getId(), PaymentTransactionStatus.COMPLETED))
                 .thenReturn(Optional.of(txn));
-        when(gatewayPort.refund(any())).thenReturn(new PaymentRefundResult(true, "00", "ok", "999"));
 
-        PaymentUseCase.PaymentRefundView view = service.refundOrder(order.getId(), "admin", "1.2.3.4", "test");
+        PaymentUseCase.PaymentRefundView view = service.refundOrder(order.getId(), "admin", "test");
 
         assertThat(view.refunded()).isTrue();
+        verify(walletPort).creditCustomerRefund(customerId, order.getId(), txn.getId(),
+                BigDecimal.valueOf(65000), "admin", "test");
         assertThat(txn.getStatus()).isEqualTo(PaymentTransactionStatus.REFUNDED);
         assertThat(order.getPaymentStatus()).isEqualTo(PaymentStatus.REFUNDED);
     }
@@ -218,25 +225,27 @@ class PaymentServiceTest {
                 .thenReturn(Optional.empty());
         when(transactionPort.findLatestByOrderId(order.getId())).thenReturn(Optional.of(txn));
 
-        PaymentUseCase.PaymentRefundView view = service.refundOrder(order.getId(), "admin", "1.2.3.4", "again");
+        PaymentUseCase.PaymentRefundView view = service.refundOrder(order.getId(), "admin", "again");
 
         assertThat(view.refunded()).isTrue();
         verify(gatewayPort, never()).refund(any());
     }
 
     @Test
-    void gatewayRefundFailureLeavesTransactionCompletedForRetry() {
+    void walletRefundFailureLeavesTransactionCompletedForRetry() {
+        order.setPaymentMethod(PaymentMethod.VNPAY);
+        order.setStatus(OrderStatus.CANCELLED);
         order.setPaymentStatus(PaymentStatus.PAID);
         PaymentTransaction txn = PaymentTransaction.create(order.getId(), PaymentMethod.VNPAY,
                 PaymentGateway.VNPAY, "REF-FAIL", 65000, null, null);
         txn.complete("123", "ok");
         when(transactionPort.findLatestByOrderIdAndStatus(order.getId(), PaymentTransactionStatus.COMPLETED))
                 .thenReturn(Optional.of(txn));
-        when(gatewayPort.refund(any())).thenReturn(new PaymentRefundResult(false, "91", "no such transaction", null));
 
-        PaymentUseCase.PaymentRefundView view = service.refundOrder(order.getId(), "admin", "1.2.3.4", "test");
-
-        assertThat(view.refunded()).isFalse();
+        doThrow(new IllegalStateException("wallet unavailable")).when(walletPort)
+                .creditCustomerRefund(any(), any(), any(), any(), any(), any());
+        assertThatThrownBy(() -> service.refundOrder(order.getId(), "admin", "test"))
+                .isInstanceOf(IllegalStateException.class);
         assertThat(txn.getStatus()).isEqualTo(PaymentTransactionStatus.COMPLETED);
         assertThat(order.getPaymentStatus()).isEqualTo(PaymentStatus.PAID);
     }
@@ -246,6 +255,7 @@ class PaymentServiceTest {
         PaymentTransaction stale = PaymentTransaction.create(order.getId(), PaymentMethod.VNPAY,
                 PaymentGateway.VNPAY, "REF-STALE", 65000, null, null);
         stale.markProcessing("https://pay");
+        when(transactionPort.findById(stale.getId())).thenReturn(Optional.of(stale));
         when(transactionPort.findByStatusCreatedBefore(eq(PaymentTransactionStatus.PROCESSING),
                 org.mockito.ArgumentMatchers.<java.time.Instant>any()))
                 .thenReturn(java.util.List.of(stale));

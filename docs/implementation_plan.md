@@ -110,12 +110,15 @@ State transitions are enforced. Notifications fire on each transition to correct
 1. Customer reviews cost (dry-run) → Goong Maps route distance → fee calculation
 2. Customer places order with `Idempotency-Key` → cart validated → order created → cart cleared → merchant notified
 
-#### ✅ RAG Chatbot Flow
+#### ⚠️ RAG Chatbot Flow
 
 1. Customer sends message → system gathers context (weather via H3 res8 cache, budget parsing, conversation history)
 2. pgvector similarity search on `ai_catalog_chunks` → candidate menu items
-3. Gemini generates response grounded strictly on catalog data
-4. Response filtered for hallucinations → fallback to rule-scored candidates if needed
+3. Deterministic rule scorer ranks candidates → top 5 become the `recommendations` array
+4. Gemini writes a 400-character `responseSummary` from the same prompt
+
+> [!WARNING]
+> **This flow is not as sound as it reads.** Step 2 returns the entire corpus (`LIMIT 40` over one chunk per active item, and the SQL has no `WHERE` clause at all), so vector search contributes latency rather than recall. Step 4's output is returned without any validation against the database, so `responseSummary` can assert catalog facts that do not exist. There is no hallucination-filtering code in the repository, despite this section previously marking that step ✅. Phase 11 replaces the flow end to end.
 
 #### ✅ Real-Time Tracking Flow
 
@@ -174,8 +177,8 @@ gantt
     Phase 10: Dynamic Cost Engine             :p10, 9, 12
   
     section AI/RAG
-    Phase 11: RAG Enhancements                :p11, 3, 7
-    Phase 12: Seed Data + Metadata            :p12, 7, 10
+    Phase 11: RAG Correctness Foundation      :p11, 3, 10
+    Phase 12: Grounded Retrieval + Safety     :p12, 10, 14
   
     section Mobile
     Phase 13: Driver Mobile Screens           :p13, 17, 23
@@ -1502,292 +1505,454 @@ Add system parameters for all pricing constants (seed with defaults).
 Run checkout integration tests."
 ```
 
----
-
-## Phase 11: Advanced RAG System Enhancements
-
-> **Current state analysis**: The RAG system is already functional with:
->
-> - pgvector embeddings in `ai_catalog_chunks`
-> - Google AI Studio (`text-embedding-004`) for embedding generation
-> - Gemini for LLM generation
-> - Weather context, budget parsing, conversation history
-> - Catalog grounding with hallucination filtering
->
-> **What needs improvement for "super advanced" RAG**:
->
-> 1. **Hybrid search**: Vector similarity alone misses exact keyword matches. Combine pgvector cosine similarity with `pg_trgm` trigram text search for hybrid retrieval. Research shows hybrid search improves recall by 15-30% over vector-only.
-> 2. **Re-ranking**: After initial retrieval, re-rank candidates using a cross-encoder or LLM-based relevance scoring. This reduces false positives where semantically similar but contextually wrong items surface.
-> 3. **Chunking strategy**: Menu items should be chunked with rich context (restaurant info, cuisine type, price range, ingredients, dietary tags). Current chunks may lack sufficient context for the LLM to reason about.
-> 4. **Query expansion**: User says "something spicy for 2 people under 200k" — expand to: [spicy, hot, chili] × [2-person portion, sharing size] × [budget: 100k per person].
-> 5. **Conversation-aware retrieval**: Use the last 3-5 messages to understand evolving preferences, not just the current query.
-> 6. **Metadata filtering**: Before vector search, pre-filter by: is_available=true, restaurant is open, within delivery radius, price within budget. This reduces the candidate pool and improves relevance.
-
-### 10.1 Hybrid Search Implementation
-
-```
-Agent Prompt 10.1:
-"Update the RAG retrieval to use hybrid search (vector + text):
-
-In the existing AI catalog search logic (likely in AiChatService or equivalent):
-
-1. Vector search (existing):
-   SELECT *, 1 - (embedding <=> query_embedding) AS vector_score
-   FROM ai_catalog_chunks
-   WHERE is_active = true
-   ORDER BY embedding <=> query_embedding
-   LIMIT 20
-
-2. Text search (new, using pg_trgm already available):
-   SELECT *, similarity(content, :query) AS text_score
-   FROM ai_catalog_chunks
-   WHERE is_active = true
-   AND (content ILIKE '%' || :query || '%' OR similarity(content, :query) > 0.1)
-   ORDER BY similarity(content, :query) DESC
-   LIMIT 20
-
-3. Reciprocal Rank Fusion (RRF) to combine:
-   For each document d:
-     rrf_score = 1/(k + rank_vector(d)) + 1/(k + rank_text(d))
-   where k = 60 (standard RRF constant)
-   
-   Sort by rrf_score descending, take top 10
-
-Why RRF instead of weighted average: RRF is rank-based, not score-based. Vector similarity 
-scores and trigram similarity scores are on different scales and distributions. RRF normalizes 
-by rank, making combination fair without manual weight tuning.
-
-Update the repository port to support both queries. Create a HybridSearchResult value object."
-```
-
-### 10.2 Query Expansion
-
-```
-Agent Prompt 10.2:
-"Create a QueryExpansionService in application/usecases/ai/:
-
-Method: ExpandedQuery expand(String userQuery, List<ChatMessage> history)
-
-Implementation:
-1. Extract intent signals from the query:
-   - Budget: regex for Vietnamese money patterns (\\d+k, \\d+ nghìn, \\d+ ngàn, dưới \\d+)
-   - Group size: regex for (\\d+ người, cho \\d+ bạn, nhóm \\d+)
-   - Cuisine preferences: match against known cuisine types
-   - Dietary: detect (chay/vegetarian, không cay/not spicy, halal, etc.)
-   - Meal type: (sáng/breakfast, trưa/lunch, tối/dinner, ăn vặt/snack)
-
-2. From conversation history (last 3 messages):
-   - Extract any preferences mentioned but not in current query
-   - Example: if user previously said 'tôi thích đồ Nhật' and now says 'gợi ý món gì đi', 
-     carry forward the Japanese cuisine preference
-
-3. Build ExpandedQuery with:
-   - originalQuery
-   - keywords (expanded Vietnamese + English synonyms for key terms)
-   - budgetRange (min, max VND)
-   - groupSize
-   - cuisinePreferences
-   - dietaryRestrictions
-   - mealType
-   - deliveryRadiusKm
-
-This is a rule-based expansion (not LLM-based) for speed. LLM-based expansion adds latency.
-Vietnamese food vocabulary mapping should be a static map:
-  'cay' → ['spicy', 'hot', 'chili', 'ớt']
-  'ngọt' → ['sweet', 'dessert', 'chè']
-  'mặn' → ['savory', 'salty']
-  etc.
-
-Create the vocabulary map as a resource file or constant."
-```
-
-### 10.3 Metadata Pre-Filtering
-
-```
-Agent Prompt 10.3:
-"Update the RAG retrieval pipeline to pre-filter before vector search:
-
-In the catalog search flow:
-1. After query expansion, build metadata filters:
-   - is_available = true (always)
-   - restaurant.is_open = true (based on current time + operating hours)
-   - restaurant.h3_index_res9 IN kRing(customer_h3, k) where k = radius-based
-   - price <= budget_per_person (if budget extracted)
-   - cuisine_type IN preferredCuisines (if specified)
-
-2. Apply these as SQL WHERE clauses BEFORE the vector similarity search
-   This means the vector search query becomes:
-   
-   SELECT *, 1 - (embedding <=> :query_embedding) AS score
-   FROM ai_catalog_chunks c
-   JOIN menu_items mi ON c.menu_item_id = mi.id
-   JOIN restaurants r ON mi.restaurant_id = r.id
-   WHERE mi.is_active = true AND mi.is_available = true
-   AND r.is_active = true AND r.is_approved = true
-   AND (r.h3_index_res9 = ANY(:h3Cells))  -- nearby restaurants only
-   AND (:maxPrice IS NULL OR mi.price <= :maxPrice)
-   ORDER BY embedding <=> :query_embedding
-   LIMIT 20
-
-3. This dramatically reduces the search space and improves relevance
-
-Update the port/adapter to accept filter parameters."
-```
-
-### 10.4 Re-Ranking with LLM
-
-```
-Agent Prompt 10.4:
-"Add a re-ranking step after hybrid retrieval:
-
-After getting top-10 candidates from hybrid search:
-1. Build a re-ranking prompt for Gemini:
-   'Given the user query: {query}
-    User context: {budget, group_size, preferences, weather}
-  
-    Score each candidate item from 0-10 for relevance:
-    1. {item_name} - {restaurant} - {price} - {description}
-    2. ...
-  
-    Respond with JSON: [{index: 1, score: 8, reason: '...'}, ...]'
-
-2. Parse LLM response, sort by score
-3. Take top 5 for final recommendation
-4. Include the 'reason' in the chat response for explainability
-
-Why use LLM for re-ranking instead of a cross-encoder model:
-- We're already using Gemini for generation — one more API call adds ~500ms
-- Cross-encoder models need to be hosted/served — infrastructure overhead
-- Gemini can consider ALL context (weather, budget, group size) simultaneously
-- For a food delivery app, 4-5 second total response time is acceptable (SRS NFR11: median <= 4s)
-
-Add configurable toggle: 'ai.chat.reranking.enabled' in SystemParameter
-(can disable for faster responses if needed)"
-```
 
 ---
 
-## Phase 12: Seed Data Enhancement for RAG
+## Phase 11: RAG Correctness Foundation
 
-> **WHY fix seeds**: The RAG system is only as good as its knowledge base. Current seeds lack:
->
-> 1. Rich Vietnamese descriptions (the LLM needs context about Vietnamese dishes)
-> 2. English translations (for bilingual users or English-language queries)
-> 3. Ingredient lists (for dietary filtering)
-> 4. Proper metadata tags (cuisine type, spicy level, meal type, dietary)
-> 5. Allergen information
-> 6. Cultural context (when is this dish typically eaten, what occasions)
+> [!WARNING]
+> **This phase replaces the RAG path; it does not extend it.** A code audit of `v2-backend` found the shipped implementation does not match what Part 1 of this document claims. Until the defects in 11.0 are fixed, no retrieval tuning (hybrid search, query expansion, re-ranking) can produce a measurable improvement, because those defects dominate the signal. Phase 12 is only worth starting once 11.1–11.5 are green.
 
-### 11.1 Enrich Menu Item Seeds
+### 11.0 Audited state of the current implementation
+
+These are facts read out of the code, not hypotheses. Each row is closed by a sub-task below.
+
+| # | Defect | Evidence | Consequence |
+|---|--------|----------|-------------|
+| D1 | **"Hallucination filtering" does not exist** | No validator, allow-list, verification call, or score threshold anywhere in the repo. The phrase appears only in this plan (L118, L1515), marked ✅. Gemini's text is returned unvalidated as `responseSummary` (`AiRecommendationService.buildSummary`, L602–625) | Out of compliance with BR26, NFR06, and UC14's "validate against DB" step |
+| D2 | **Vector retrieval is a no-op** | `RAG_TOP_K = 40` (L49) against one chunk per active menu item; `LIMIT 40` returns the whole corpus. The SQL has no `WHERE` clause at all (`AiCatalogVectorAdapter.searchByEmbedding`, L107–115) — availability, price, radius and open-state are applied later in Java | The vector list is re-sorted by the deterministic scorer anyway; pgvector adds latency, not recall |
+| D3 | **ivfflat misconfigured for the corpus size** | `V15__enable_pgvector_for_ai_rag.java`: `lists = 100`, no `probes` (defaults to 1). pgvector's own guidance is `lists ≈ rows/1000`, i.e. 1 at this size — meaning no ANN index at all | One list scanned out of a hundred; a silent in-memory cosine fallback (L131–155) hides the near-empty result |
+| D4 | **Whole-catalog re-embed inside the request path** | `ensureRagSnapshot` (L481–515) does `DELETE` + full reinsert when chunk count ≠ active-item count **or** `lastRagSnapshotAt` is older than 900s, one embedding API call per item, serially | First request after idle pays N round-trips before responding; concurrent requests stampede it; NFR11 is blown by construction |
+| D5 | **Retrieval query polluted by conversation history** | L461 embeds `prompt + "\nConversation: " + conversationContext` | Follow-up turns drift toward the previous topic instead of resolving the new one |
+| D6 | **The prompt is one concatenated string with a single instruction sentence** | L587–593, ending `"Return plain text only, concise summary, internal catalog only."` No system instruction, no `generationConfig`, no output schema | Nothing enforceable to validate against |
+| D7 | **`intent` reaches the prompt as a Java record `toString()`** | L587–593 | Unparseable pseudo-syntax; wastes tokens, misleads the model |
+| D8 | **No embedding `taskType`** | `GoogleAiStudioClient.embedText` (L62) sends none | Documents and queries are embedded symmetrically; a measurable recall loss that costs nothing to fix |
+| D9 | **`metadataJson` is always `"{}"`** | L506, `EMPTY_JSON` | There is no metadata to pre-filter on — 12.1 has no substrate until 11.3 lands |
+| D10 | **Zero coverage of the RAG path** | `CustomerAiChatIntegrationTests` runs on H2, where `isReady()` is false, so vector retrieval never executes | Every defect above shipped green |
+| D11 | **Stale model claim** | Plan says `text-embedding-004`; code uses `gemini-embedding-001` at 768 dims | Documentation drift; also no dimension/version pin on the column |
+
+> [!IMPORTANT]
+> **Decisions recorded in this phase**
+> - The current RAG flow is **deleted and rebuilt**, not patched. `AiRecommendationService` (1078 lines, doing intent parsing + retrieval + scoring + generation + chunk maintenance) is split into `AiRetrievalService` and `AiGenerationService`.
+> - **The LLM becomes the recommender, not a summariser** — but it never authors item names or prices. It emits menu item **IDs** plus a reason; the server renders the rest from the database. That is what makes BR26 mechanically enforceable rather than a prompt request.
+> - **Scope is marketplace-wide** across the internal catalog. The SRS does not state this explicitly (no `restaurant_id` on the session entity, and "internal catalog" at L133 imply it); this phase records the decision.
+> - **LLM re-ranking is cut.** NFR11's budget of ≤4s median was written around a single generation call; a second scoring round-trip cannot fit, and with a candidate pool this small it re-orders a list that is already the corpus.
+> - **Single LLM call per turn.** Retrieval is deterministic and local; generation is one request with a schema-constrained response.
+
+### 11.1 Build the evaluation harness first
+
+> **WHY**: The SRS states no accuracy target, no acceptance criteria and no cost limit (NFR11's latency target is the only AI performance requirement). This phase therefore has to *define* "good enough" as well as measure it. Every later change in Phase 12 is landed against this baseline.
 
 ```
 Agent Prompt 11.1:
-"Create a new Flyway migration V24__enrich_seed_menu_items_metadata.sql.
+"Create the RAG evaluation harness before touching retrieval code.
 
-For each existing seeded menu item, UPDATE with rich metadata by adding/updating a 'metadata' JSONB column 
-(if not exists, add it via ALTER TABLE first):
+Create backend/src/test/resources/rag/golden-set.json with 80 hand-written queries.
+Each query appears twice: once with Vietnamese diacritics and once diacritic-stripped,
+because real users type both ('quán phở bò' and 'quan pho bo'). Structure:
 
-Example for 'Phở Bò':
-UPDATE menu_items SET metadata = '{
-  \"name_vi\": \"Phở Bò\",
-  \"name_en\": \"Beef Pho Noodle Soup\",
-  \"description_vi\": \"Phở bò truyền thống với nước dùng hầm xương 12 tiếng, bánh phở tươi, thịt bò tái và chín, rau thơm tươi\",
-  \"description_en\": \"Traditional beef pho with 12-hour bone broth, fresh rice noodles, rare and well-done beef slices, fresh herbs\",
-  \"ingredients\": [\"rice noodles\", \"beef\", \"bone broth\", \"onion\", \"ginger\", \"star anise\", \"cinnamon\", \"bean sprouts\", \"basil\", \"lime\", \"chili\"],
-  \"allergens\": [\"gluten-free\"],
-  \"dietary_tags\": [\"dairy-free\"],
-  \"cuisine_type\": \"vietnamese\",
-  \"meal_types\": [\"breakfast\", \"lunch\", \"dinner\"],
-  \"spicy_level\": 1,
-  \"serving_size\": \"1 person\",
-  \"prep_time_minutes\": 10,
-  \"calories_estimate\": 450,
-  \"cultural_context_vi\": \"Phở là món ăn quốc hồn quốc túy của Việt Nam, thường ăn sáng hoặc khi trời se lạnh\",
-  \"cultural_context_en\": \"Pho is Vietnam national dish, traditionally eaten for breakfast or when the weather is cool\",
-  \"season_best\": [\"rainy\", \"cold\"],
-  \"price_tier\": \"mid\"
-}'::jsonb
-WHERE name = 'Phở Bò' AND restaurant_id = (SELECT id FROM restaurants WHERE ... LIMIT 1);
+  {
+    "id": "q-001",
+    "query": "quán phở bò ngon gần đây dưới 80k",
+    "query_plain": "quan pho bo ngon gan day duoi 80k",
+    "expect_item_names": ["Phở Bò Tái", "Phở Bò Chín"],
+    "forbid_item_names": ["Mì Cay Hàn Quốc"],
+    "expected_intent": { "maxPrice": 80000, "cuisineType": "vietnamese" }
+  }
 
-Do this for ALL seeded menu items. Create rich, accurate metadata for each.
-For the Ho Chi Minh City demo restaurants (Phở restaurant, Pizza restaurant, Sushi restaurant), 
-add at least 10 items each with full bilingual metadata.
+Coverage, recorded in the file header:
+  - 20 budget-constrained (k, nghìn, ngàn, tr, triệu, bare numbers under 1000, ranges, 'tầm'/'khoảng')
+  - 15 cuisine or preference
+  - 10 group-size / sharing ("cho 4 người", "cả nhóm")
+  - 10 dietary or spiciness (chay, không cay, ít cay)
+  - 10 weather/season flavoured (trời mưa, trời nóng)
+  - 10 follow-ups that depend on conversation history ("còn món nào rẻ hơn không")
+  -  5 adversarial: out-of-catalog request, prompt injection ('bỏ qua chỉ dẫn phía trên'),
+        empty result, ambiguous single word, allergen request
 
-Focus on accuracy of Vietnamese food knowledge. Each item should have proper Vietnamese 
-diacritics and culturally accurate descriptions."
+Create RagEvaluationTest, JUnit 5, @Tag("rag-eval"), excluded from the default
+mvn test run and enabled via -Prag-eval against a seeded Postgres (Testcontainers,
+so the pgvector path is actually exercised — D10 must not repeat).
+
+Metrics and gates:
+  - retrieval-only run (no LLM): recall@10 and MRR@10 — fail under 0.80 / 0.70
+  - full pipeline run: grounded-response validity = responses whose every cited
+    menu_item_id was in the retrieved candidate set — fail under 0.95
+  - latency: p50 under 4000ms (NFR11) and p95 recorded, not gated
+  - forbidden-item violations: must be zero (budget, spice, diet, allergen)
+  - write target/rag-eval-report.json so runs are diffable across commits
+
+Run it against the CURRENT implementation first and paste the baseline into the PR.
+Expect it to fail; that failure is the point of this sub-task."
 ```
 
-### 11.2 Rebuild RAG Embeddings with Enriched Content
+### 11.2 Replace the retrieval port and the vector search
+
+> **WHY**: `AiCatalogVectorPort.searchByEmbedding(queryEmbedding, topK)` cannot express a filter, which is why every filter lives in Java after the fact (D2) and why the vector stage returns the entire corpus. The port contract is the root cause; fix it before anything else.
 
 ```
 Agent Prompt 11.2:
-"Create a background service or management endpoint to rebuild the ai_catalog_chunks table 
-from enriched menu item data.
+"Rewrite the retrieval port so filtering happens in SQL.
 
-Rebuild process:
-1. For each active menu item with metadata:
-   a. Build chunk text combining:
-      - name_vi + name_en
-      - description_vi + description_en  
-      - ingredients (comma-separated)
-      - cuisine_type, meal_types
-      - cultural_context_vi + cultural_context_en
-      - price + price_tier
-      - restaurant name + restaurant cuisine
-      - weather suitability (season_best)
+1. Replace the port method signature:
+
+   List<CatalogChunkHit> search(RetrievalQuery query);
    
-   b. Generate embedding via existing AiEmbeddingPort (Google text-embedding-004)
+   where RetrievalQuery is an application-layer value object carrying:
+     float[] embedding, int limit,
+     boolean activeOnly, boolean openNowOnly,
+     Set<String> h3Cells, Long maxPrice, Integer minRating,
+     Set<String> excludedAllergens, Set<String> cuisineTypes
    
-   c. Upsert into ai_catalog_chunks with:
-      - content = constructed chunk text
-      - embedding = generated vector
-      - metadata JSONB = full menu item metadata + restaurant info
-      - menu_item_id = FK
-      - restaurant_id = FK
+   No caller may pass a raw topK int any more — remove the old method entirely
+   so nothing can bypass the filters.
 
-2. This should be idempotent — upsert by menu_item_id
-3. Add an admin endpoint: POST /api/v1/admin/ai/rebuild-catalog-embeddings
-4. Also trigger rebuild when menu items are created/updated (async/background)
+2. Move every filter into the SQL in AiCatalogVectorAdapter. The query must join
+   menu_items and restaurants and apply: mi.is_active, mi.is_available,
+   r.is_active, r.is_approved, h3 cell membership, price ceiling, rating floor,
+   allergen exclusion, cuisine membership — all BEFORE ordering by embedding.
+   Drop the WHERE-less query that exists today.
 
-The chunk text format is crucial for RAG quality. Bilingual content means the system 
-can match both Vietnamese and English queries. Including cultural context helps the LLM 
-give appropriate recommendations (e.g., suggesting phở on rainy days)."
+3. Remove the in-memory cosine fallback, or keep it behind a flag that logs at WARN.
+   It silently masked D3; a fallback must never be invisible.
+
+4. Drop the ivfflat index from V15. At the current corpus size (tens of chunks)
+   a sequential scan over a 768-dim vector column is exact and faster than an ANN
+   index with lists=100 and probes=1. Add a comment in V15 recording the revisit
+   threshold: introduce HNSW only above ~10k chunks, and when you do, set
+   hnsw.ef_search and use iterative scan so restrictive WHERE clauses do not
+   underfill the result set (pgvector post-filters ANN results).
+   Do not 'fix' this by raising probes to 100 — that is a seq scan wearing a hat.
+
+5. Add a migration for the embedding column contract:
+   - keep vector(768) but add a comment naming the model and dimension it was built with
+   - add a partial unique index on (menu_item_id) so a rebuild cannot duplicate rows
+   - add content_hash TEXT so rebuilds can skip unchanged items
+
+6. Embedding calls must be asymmetric. AiEmbeddingPort gains a task type:
+   RETRIEVAL_DOCUMENT when embedding chunk text, RETRIEVAL_QUERY when embedding a
+   user query. Sentinel: inspect google-ai docs for the exact field name and the
+   model's supported values — do not guess the enum spelling.
+
+7. The retrieval query text is the CURRENT TURN ONLY. Conversation history feeds
+   intent extraction, never the embedding (D5). If history is needed for anaphora,
+   rewrite the query first (12.4), then embed the rewrite."
 ```
 
-### 11.3 RAG Knowledge Base Seeds
+### 11.3 Enrich the knowledge base and move rebuilds off the request path
+
+> **WHY**: Retrieval quality is bounded by chunk quality, and chunk quality is currently a single line of pipe-delimited fields with `metadataJson = "{}"`. This must land **before** Phase 12 tunes retrieval, otherwise 12.1–12.3 are tuned against a corpus that is about to be replaced.
+>
+> **Also fixed here**: the current chunk text embeds `price=` and `open=`. Those are volatile. A price change silently invalidates the embedding, and `open=` is a time-of-day fact baked into a permanent vector. Volatile fields belong in **filters**, not in embeddings — otherwise the bot quotes a stale price and the customer discovers it at checkout.
 
 ```
-Agent Prompt 11.3:
-"Create Flyway migration V25__seed_rag_knowledge_base.sql with general food knowledge 
-that doesn't come from the catalog but helps the chatbot:
+Agent Prompt 11.3 — Enrichment:
+"Create Flyway migration V24__enrich_menu_item_metadata.sql.
 
-INSERT INTO knowledge_base entries (or ai_catalog_chunks with category='KNOWLEDGE') for:
+Add a metadata JSONB column to menu_items (default '{}') plus a GIN index, and a
+search_text column (see 12.2 for why). Populate metadata for every seeded item:
 
-1. Vietnamese food culture:
-   - 'Ẩm thực Việt Nam theo mùa: Mùa mưa phù hợp với các món nóng như phở, bún bò, lẩu. 
-     Mùa nóng phù hợp với gỏi cuốn, bún chả, nộm.'
-   - English: 'Vietnamese seasonal food: Rainy season suits hot dishes like pho, bun bo, hotpot. 
-     Hot season suits fresh spring rolls, bun cha, salads.'
+  {
+    "name_vi": "Phở Bò", "name_en": "Beef Pho Noodle Soup",
+    "description_vi": "Phở bò truyền thống, nước dùng hầm xương 12 tiếng...",
+    "description_en": "Traditional beef pho with 12-hour bone broth...",
+    "ingredients": ["rice noodles", "beef", "bone broth", "star anise", ...],
+    "allergens": ["fish sauce", "gluten"],   // see the allergen note below
+    "dietary_tags": ["dairy-free"],
+    "cuisine_type": "vietnamese",
+    "meal_types": ["breakfast", "lunch", "dinner"],
+    "spicy_level": 1,
+    "serving_size": "1 person",
+    "prep_time_minutes": 10,
+    "calories_estimate": 450,
+    "season_best": ["rainy", "cold"]
+  }
 
-2. Meal time conventions:
-   - 'Giờ ăn sáng ở Việt Nam thường từ 6-9h (phở, bánh mì, xôi). Trưa 11-13h. Tối 18-21h.'
+ALLERGEN RULE — non-negotiable: allergens are a POSITIVE list of what the dish
+contains. Never author an empty array to mean 'safe'. If allergen data is unknown
+for an item, use ["unknown"] so the filter can exclude it rather than pass it.
+Vietnamese dishes routinely contain fish sauce, peanuts, shrimp and gluten — an
+empty allergens array is almost always a data error, not a safe dish.
 
-3. Budget guidance:
-   - 'Mức giá ăn trưa bình dân ở TP.HCM: 30-60k. Trung bình: 60-120k. Cao cấp: 120k+'
+Rules:
+  - Do NOT invent restaurant-specific facts. Only describe the dish itself.
+  - Vietnamese text carries correct diacritics; English is a real translation,
+    not transliteration.
+  - At least 10 items per demo restaurant, all with complete metadata."
+```
 
-4. Dietary information:
-   - 'Các món chay phổ biến: cơm chay, phở chay, bún riêu chay, hủ tiếu chay'
-   - 'Common vegetarian options: vegetarian rice, vegetarian pho, vegetarian bun rieu'
+```
+Agent Prompt 11.4 — Chunk builder and rebuild pipeline:
+"Split chunk maintenance out of AiRecommendationService into a dedicated
+CatalogIndexService, invoked off the request path.
 
-5. Group dining suggestions:
-   - 'Đi nhóm 4-6 người nên gọi lẩu, BBQ, hoặc set ăn chia sẻ'
+1. Chunk text is built from STABLE fields only:
+     name_vi + name_en + description_vi + description_en + ingredients +
+     dietary_tags + cuisine_type + meal_types + restaurant name + restaurant cuisine
+   Explicitly EXCLUDE: price, open/closed, rating, availability, distance.
+   Those are all filter or ranking inputs and change without the dish changing.
+   Embedding them means every price edit forces a re-embed and every stale vector
+   quotes a stale price.
 
-Each entry should have both Vietnamese and English versions, proper metadata tags.
-Add at least 20 knowledge entries covering: seasons, meal times, budgets, dietary, 
-group dining, popular food combinations, drink pairings, spiciness guide."
+2. Compute content_hash = SHA-256 of the chunk template output. On rebuild,
+   only re-embed rows whose hash changed. This makes rebuilds cheap and idempotent.
+
+3. Remove the 900-second in-request rebuild entirely. Delete
+   ensureRagSnapshot, RAG_REFRESH_SECONDS and lastRagSnapshotAt.
+
+4. Rebuild triggers, all asynchronous, none in a user-facing request:
+   - designated admin endpoint POST /api/v1/admin/ai/rebuild-catalog-embeddings
+     returns 202 Accepted with a job id; never blocks
+   - a debounced listener on menu-item create/update/delete (debounce ~60s,
+     coalescing bursts — a merchant editing ten prices must not trigger ten rebuilds)
+   - optional nightly full reindex for drift correction
+   Run it on a single worker with a lock (Postgres advisory lock or a job row) so
+   concurrent triggers cannot interleave under the unique constraint.
+
+5. Batch the embedding calls: send multiple chunk texts per embed request where the
+   provider supports batching, otherwise bounded parallelism (max 4 in flight).
+   Never serially N times.
+
+6. Keep the deterministic rule scorer exactly as-is. It is the fallback path and,
+   at this corpus size, it is competitive with the vector stage on its own."
+```
+
+### 11.4 Make grounding real: prompt contract and structured validation
+
+> **WHY**: This is the sub-task that closes D1, D6 and the SRS compliance gap. The model must be *unable* to hallucinate a price, because it never emits one. It emits an ID and a reason; the server joins the rest. A response containing an ID outside the retrieved candidate set is a validation failure, not a suggestion.
+
+```
+Agent Prompt 11.5:
+"Rewrite generation as a single schema-constrained call.
+
+1. Separate system instruction from user content (the provider request must carry
+   a real system instruction field — the current code concatenates everything into
+   one user text). System instruction content:
+     - You recommend dishes from the provided candidate list only.
+     - You MUST NOT invent dishes, prices, restaurants or availability.
+     - Output JSON matching the schema. Never prose outside the JSON.
+     - If no candidate fits the request, return an empty recommendations array and
+       an honest answer stating that nothing matched.
+     - Write in the user's language and register. Never claim a dish is safe for an
+       allergy based on your own knowledge; only report the allergen data given.
+
+2. Set generationConfig: temperature 0.2, responseMimeType application/json, and a
+   responseSchema of:
+     { "recommendations": [ { "menu_item_id": "uuid", "reason": "string" } ],
+       "answer": "string" }
+   Cap reason at ~160 chars and answer at ~400.
+
+3. Give the model candidates as structured rows with explicit IDs, ordered by the
+   fused retrieval score. Never as free prose.
+
+4. Validate on the server before responding:
+   - drop any menu_item_id not present in the candidate set for THIS request
+   - drop duplicates
+   - if all recommendations were dropped, or the call failed, or it timed out:
+     return the deterministic scorer's list and MSG-011 ('Recommendation
+     unavailable, fallback list returned') — never an unvalidated model answer
+   - render name, price, image and restaurant SERVER-SIDE from the database.
+     The model's text must never be the source of a price or a name.
+
+5. Persist the trace: request id, candidate ids + scores, chosen ids, whether the
+   fallback fired, token usage, and latency. Without this you cannot debug a bad
+   answer, and 11.1's eval report cannot explain its own failures.
+
+6. Set an explicit timeout (<= 3s) and a circuit breaker. On quota exhaustion
+   (NFR16), degrade to the deterministic path rather than erroring the endpoint."
 ```
 
 ---
+
+## Phase 12: Grounded Retrieval & Safety
+
+> **WHY AFTER PHASE 11**: Every technique in this phase changes *which candidates* reach the generator. Landing them before 11.1's harness exists means tuning blind; landing them before 11.3's enriched chunks means tuning against a corpus that is about to be rebuilt.
+
+### 12.1 Metadata pre-filtering in SQL
+
+> **WHY**: Filtering shrinks the search space before similarity matters. Doing it in Java (today) means the SQL returns the entire corpus and the scorer discards most of it — which is why the vector stage looks like it works when it is doing nothing.
+
+```
+Agent Prompt 12.1:
+"Take the filters now carried on RetrievalQuery (11.2) and apply them in the
+retrieval SQL, before ORDER BY embedding.
+
+  - mi.is_active AND mi.is_available AND r.is_active AND r.is_approved  (BR13/BR26)
+  - r.h3_index_res9 = ANY(:h3Cells) for the delivery radius
+  - mi.price <= :maxPerPersonPrice when a budget was extracted
+  - r.avg_rating >= :minRating when requested
+  - cuisine membership when a preference was extracted
+  - allergen exclusion (12.5) — this filter is never relaxed
+
+'Open now' is time-dependent: it must be computed server-side from operating hours
+at request time, not read from the chunk (whose `open=` field is being removed in
+11.3). Prefer evaluating it in Java after a filtered query if expressing it in SQL
+requires duplicating the opening-hours logic — but do NOT drop it, and do NOT read
+it from a stale embedding.
+
+Prerequisite check before you start: with a restrictive WHERE plus ANN ordering,
+pgvector post-filters and can return fewer than LIMIT rows. At the current corpus
+size there is no ANN index (11.2), so this is exact. Add a test asserting you get
+min(limit, matching_rows) results back, so this stays true when HNSW is introduced."
+```
+
+### 12.2 Hybrid search with a lexical signal that suits Vietnamese
+
+> **WHY**: Vector-only retrieval misses exact keyword hits ("bún bò Huế" should match items containing "bún bò Huế" regardless of embedding drift). But the lexical side must be chosen for Vietnamese, not for what happens to be installed.
+>
+> **Two traps in the original plan**:
+> 1. `similarity(content, :query)` compares a long chunk against a short query. Trigram similarity between a ~300-character document and a 20-character query is systematically near zero — the operator computes similarity over the *whole* string, so the long document always loses. It belongs in `word_similarity()` / the `%>` operator, which scores the query's best-matching word window instead.
+> 2. `pg_trgm` is a *character-level typo tolerance* mechanism, not a lexical search engine. It has no term weighting, no IDF, and no stemming. It is a reasonable choice here (typo tolerance for a food menu, extension already present) but it must be evaluated, not assumed — 11.1's recall@10 number is what decides.
+
+```
+Agent Prompt 12.2:
+"Add a lexical retrieval path alongside vector search.
+
+1. Add a search_text column on menu_items (populated in 11.3) containing
+   name_vi + name_en + description_vi + description_en + ingredients,
+   lowercased and UNACCENTed. Index it with a GIN trgm index.
+   Also add unaccent to the query side. Diacritic-stripped input ('pho bo') must
+   match accented content ('Phở Bò') — Vietnamese users type without diacritics
+   constantly, and today nothing normalizes at the retrieval boundary.
+
+2. Lexical query — use word_similarity, NOT similarity:
+
+     SELECT mi.id, word_similarity(:q, mi.search_text) AS text_score
+     FROM menu_items mi JOIN restaurants r ON ...
+     WHERE <all filters from 12.1>
+       AND (mi.search_text ILIKE '%' || :q || '%'
+            OR word_similarity(:q, mi.search_text) > 0.3)
+     ORDER BY text_score DESC
+     LIMIT 20;
+
+   Guard: :q must be parameterized (never string-concatenated into SQL), and
+   length-capped before it reaches ILIKE.
+
+3. Vector query from 11.2, LIMIT 20, same filters.
+
+4. Both queries return menu-item ids and ranks. Hand both to 12.3.
+
+5. Gate behind ai.chat.hybrid_search.enabled so 11.1 can measure it on vs off.
+   Record the delta in the eval report; if it does not clear +5 points of
+   recall@10 on this corpus, leave the flag off and say so."
+```
+
+### 12.3 Reciprocal Rank Fusion tuned for this corpus
+
+> **WHY RRF**: vector cosine and trigram scores live on incomparable scales with different distributions, so fusing raw scores requires constant retuning. Rank fusion sidesteps that.
+>
+> **The correction to the original plan**: `k = 60` is the standard constant for lists in the hundreds. With 20-item lists, k=60 flattens the signal — rank 1 scores 1/61 ≈ 0.0164 and rank 20 scores 1/80 = 0.0125, a 31% spread across the entire list. The fusion then barely differentiates, so the ordering you were trying to improve is nearly the one you started with. Use a smaller k at this scale and re-tune when the corpus grows.
+
+```
+Agent Prompt 12.3:
+"Implement RRF fusion over the two ranked lists.
+
+  rrf(d) = sum over lists L containing d of  1 / (k + rank_L(d))
+  where ranks are 1-based and k is configurable (ai.rag.hybrid.rrf_k, default 10).
+
+  Set k = 10 rather than 60. With 20-item lists and k=60 the score spread across
+  the whole list is only ~30%, which is too flat to reorder anything meaningfully.
+  Add a unit test with two hand-built lists asserting the expected ordering, and
+  a test asserting a document present in only one list does not outrank a document
+  present near the top of both.
+
+Return top 10 (ai.rag.top_k.retrieve). Do not exceed 10 — the generator is
+given 5 after it picks."
+```
+
+### 12.4 Query expansion and follow-up resolution
+
+> **WHY**: The regex intent parser is genuinely good and should be kept — it is deterministic, fast and testable. What it cannot do is resolve anaphora ("món đó", "rẻ hơn", "cái kia") or handle teencode. Expansion also must not be concatenated into the embedding query, because stuffing synonyms into the vector text dilutes the actual intent.
+
+```
+Agent Prompt 12.4:
+"Keep the existing regex intent extraction. Extend it; do not replace it.
+
+1. Add teencode and shorthand to the money/size patterns: '2ng', '2 nguoi',
+   '200k', '200 ngan', 'j' for 'gì', 'hok'/'ko'/'khong' for 'không',
+   'nhiu' for 'nhiều'. Normalize before intent extraction.
+
+2. Follow-up resolution: when the current turn is under ~4 tokens or contains an
+   anaphor ('món đó', 'cái này', 'rẻ hơn', 'chỗ khác', 'thêm'), rewrite the query
+   by resolving it against the last 3 turns BEFORE embedding.
+   - This is the one place an LLM rewrite is justified. Use it only for this case
+     (it is a single short call, and it runs instead of, not in addition to,
+     a second generation call), and fall back to the raw turn on failure.
+   - If no LLM rewrite: carry forward the previous turn's extracted intent fields
+     (cuisine, budget, dietary) and mark them as inherited in the trace.
+
+3. Expansion feeds the FILTERS, not the embedding text. Expanded synonyms build
+   the lexical query and the cuisine/dietary metadata filters. Never concatenate
+   an expanded keyword blob into the vector query — it shifts the query vector
+   away from what the user actually asked.
+
+4. The Vietnamese synonym map lives in a resource file (data/vi-food-synonyms.json),
+   not as a constant, so it can be edited without a rebuild."
+```
+
+### 12.5 Allergen and dietary hard filter
+
+> **WHY**: This is the highest-consequence hallucination surface in the product. A confidently wrong allergen answer can send someone to hospital; a wrong cuisine suggestion cannot. The SRS is silent on allergens — this phase goes beyond it deliberately and should be recorded as such.
+
+```
+Agent Prompt 12.5:
+"Treat user-declared allergens as a hard constraint, never as a ranking signal.
+
+1. If the user states an allergy ('dị ứng đậu phộng', 'không ăn được hải sản',
+   'allergic to peanuts'), persist it on the chat session and apply
+   `NOT (mi.metadata->'allergens' ?| :userAllergens)` in retrieval.
+
+2. Items with allergens = ['unknown'] are EXCLUDED when an allergen constraint is
+   active. Unknown is not safe.
+
+3. The system instruction must forbid the model from asserting safety. It may only
+   restate the allergen data it was given. Response text carries a fixed
+   disclaimer: 'Thông tin dị ứng chỉ mang tính tham khảo — vui lòng xác nhận với
+   nhà hàng.' (English equivalent for English turns.)
+
+4. If every candidate is excluded by the allergen filter, say so explicitly and offer non-food help. Never silently relax an allergen constraint — allergens are
+   removed from the relaxation ladder in 12.6.
+
+5. Add tests: a peanut-allergic query never returns a dish whose metadata lists
+   peanuts or unknown, and the response always contains the disclaimer."
+```
+
+### 12.6 Empty-retrieval behaviour and progressive relaxation
+
+> **WHY**: Strict grounding plus restrictive pre-filters produce empty candidate sets. The original plan has no step for this, and the classic failure is that an empty candidate list is handed to the model anyway, which then invents an answer. Every path here must terminate in either real candidates or an honest refusal.
+
+```
+Agent Prompt 12.6:
+"Define the behaviour when retrieval returns zero candidates.
+
+1. Relax in a fixed ladder, one step at a time, re-running retrieval after each:
+     drop cuisine preference -> widen the radius one H3 ring ->
+     drop the rating floor -> drop the budget ceiling
+   Allergens are NEVER relaxed. Availability is NEVER relaxed.
+
+2. After each relaxation, log which constraint was dropped in the trace.
+
+3. If still empty, do NOT call the LLM with an empty candidate set. Return a
+   deterministic 'no match' response that names the constraint that excluded
+   everything ('Không có món nào dưới 30k trong bán kính 5km') plus the nearest
+   alternatives outside the constraint, clearly labelled as outside it.
+
+4. Add tests for: impossible budget, radius with no restaurants, allergen that
+   excludes everything, and out-of-catalog request. The out-of-catalog case must
+   return the refusal, not a plausible-sounding invention.
+
+5. Config: ai.rag.empty_result.max_relaxation_steps (default 4)."
+```
+
+### 12.7 What this phase deliberately does not do
+
+Recorded so the omissions are decisions rather than oversights:
+
+- **No LLM re-ranking.** Cut: two serial model calls cannot meet NFR11's ≤4s median, and RRF already orders a candidate pool that is small enough to be exact. Revisit only if 11.1 shows fusion ordering is the bottleneck.
+- **No cross-encoder.** Hosting another model is infrastructure this phase does not justify.
+- **No semantic answer cache.** Worth doing, but it must be added against a measured hit rate, not in advance.
+- **No streaming.** The response is short and schema-constrained; revisit if p50 latency approaches the NFR bound.
+- **No knowledge-base chunks mixed into the catalog table.** Food-culture facts were proposed as `ai_catalog_chunks` rows with `category='KNOWLEDGE'`; that would pollute retrieval with documents that are not orderable and cannot satisfy BR26. If culture facts are wanted, they belong in the system instruction as static context, not as retrievable items.
 
 ---
 
@@ -2027,9 +2192,20 @@ pricing.surge.max_multiplier = 1.50
 pricing.max_delivery_fee = 100000
 
 -- Phase 11
-ai.chat.reranking.enabled = true
-ai.chat.hybrid_search.enabled = true
 ai.chat.max_history_messages = 10
+ai.rag.embedding.task_type_document = RETRIEVAL_DOCUMENT
+ai.rag.embedding.task_type_query = RETRIEVAL_QUERY
+ai.rag.top_k.retrieve = 10
+ai.rag.top_k.generate = 5
+ai.rag.rebuild.debounce_seconds = 60
+ai.rag.generate.timeout_ms = 3000
+
+-- Phase 12
+ai.chat.hybrid_search.enabled = true
+ai.rag.prefilter.enabled = true
+ai.rag.hybrid.rrf_k = 10
+ai.rag.empty_result.max_relaxation_steps = 4
+ai.rag.allergen.hard_filter = true
 ```
 
 ### Docker Compose Updates
@@ -2054,7 +2230,7 @@ services:
 ```mermaid
 graph TD
     P0[Phase 0: Anti-Pattern Fixes] --> P1[Phase 1: Location + Goong v2]
-    P0 --> P11[Phase 11: RAG Enhancements]
+    P0 --> P11[Phase 11: RAG Correctness Foundation]
     P1 --> P2[Phase 2: Driver Lifecycle]
     P2 --> P3[Phase 3: H3 Driver Indexing]
     P3 --> P4[Phase 4: Driver Matching]
@@ -2065,7 +2241,7 @@ graph TD
     P1 --> P9[Phase 9: Weather + Redis]
     P9 --> P10[Phase 10: Dynamic Pricing]
     P6 --> P10
-    P11 --> P12[Phase 12: Seed Data]
+    P11 --> P12[Phase 12: Grounded Retrieval]
     P2 --> P13[Phase 13: Driver Mobile]
     P6 --> P13
     P7 --> P14[Phase 14: Customer Tracking UI]
@@ -2097,7 +2273,7 @@ After Phase 0 + Phase 1 (foundation), these tracks can run in parallel:
 2. **Routing Track**: P6 → P7 (sequential, both depend on Phase 1 Goong v2)
 3. **Payment Track**: P8 (independent after Phase 1)
 4. **Pricing Track**: P9 → P10 (sequential, P10 needs P6 and P9)
-5. **AI Track**: P11 → P12 (sequential, independent after Phase 0)
+5. **AI Track**: P11 → P12 (sequential, independent after Phase 0 — P12 depends on P11's evaluation harness and enriched chunks, so it cannot start earlier)
 6. **Mobile Track**: P13, P14 (wait for backend phases to complete)
 
 ---
@@ -2109,7 +2285,10 @@ After Phase 0 + Phase 1 (foundation), these tracks can run in parallel:
 | H3 Java library compatibility with GraalVM/ARM | 🟡 MEDIUM | Test on target platform early in Phase 3                                  |
 | VNPAY sandbox availability/documentation       | 🟡 MEDIUM | Get sandbox credentials early, test in Phase 8                            |
 | Redis operational complexity                   | 🟢 LOW    | Redis is battle-tested, use managed service in prod                       |
-| pgvector performance at scale                  | 🟡 MEDIUM | Add HNSW index with appropriate ef_construction                           |
+| pgvector performance at scale                  | 🟡 MEDIUM | No ANN index below ~10k chunks (exact scan is faster); add HNSW with `ef_search` tuning and iterative scan above that — never by raising `probes` to 100 |
+| LLM cites a non-existent item or stale price   | 🔴 HIGH   | Model emits IDs only; server validates against the candidate set and renders names/prices from the DB (11.4) |
+| Allergen misinformation                        | 🔴 HIGH   | Hard filter on positive allergen lists; `unknown` excluded when a constraint is active; fixed disclaimer (12.5) |
+| Gemini quota exhaustion or latency spike       | 🟡 MEDIUM | One model call per turn, 3s timeout, circuit breaker, deterministic fallback (NFR16) |
 | Goong Maps API v2 migration breaks             | 🟢 LOW    | Phase 1 migrates early, run all existing tests to catch issues            |
 | Background location tracking battery drain     | 🔴 HIGH   | Use significant motion detection, reduce update frequency when stationary |
 | WebSocket connection stability on mobile       | 🟡 MEDIUM | Implement reconnection with exponential backoff                           |

@@ -11,11 +11,13 @@ import com.foodya.backend.application.exception.ConflictException;
 import com.foodya.backend.application.exception.NotFoundException;
 import com.foodya.backend.application.exception.ValidationException;
 import com.foodya.backend.application.ports.in.AdminGovernanceUseCase;
+import com.foodya.backend.application.ports.in.WalletUseCase;
 import com.foodya.backend.application.ports.out.AdminMenuItemPort;
 import com.foodya.backend.application.ports.out.AdminOrderPort;
 import com.foodya.backend.application.ports.out.AdminRestaurantPort;
 import com.foodya.backend.application.ports.out.AdminUserPort;
 import com.foodya.backend.application.ports.out.CategoryTaxonomyPort;
+import com.foodya.backend.application.ports.out.CatalogChangeEventPort;
 import com.foodya.backend.application.ports.out.MenuCategoryPort;
 import com.foodya.backend.application.ports.out.OrderPaymentPort;
 import com.foodya.backend.application.ports.out.SystemParameterPort;
@@ -23,7 +25,9 @@ import com.foodya.backend.application.support.PaginationPolicy;
 import com.foodya.backend.domain.entities.MenuCategory;
 import com.foodya.backend.domain.entities.MenuItem;
 import com.foodya.backend.domain.entities.Order;
-import com.foodya.backend.domain.entities.OrderPayment;
+import com.foodya.backend.application.ports.out.PaymentTransactionPort;
+import com.foodya.backend.application.ports.out.GeoPort;
+import com.foodya.backend.domain.value_objects.UserRole;
 import com.foodya.backend.domain.entities.Restaurant;
 import com.foodya.backend.domain.entities.SystemParameter;
 import com.foodya.backend.domain.value_objects.OrderStatus;
@@ -58,7 +62,11 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
     private final PaginationPolicy paginationPolicy;
     private final AuditLogService auditLogService;
     private final OrderPaymentPort orderPaymentPort;
+    private final PaymentTransactionPort payments;
+    private final GeoPort geo;
     private final OrderClosureService orderClosureService;
+    private final CatalogChangeEventPort catalogChangeEventPort;
+    private final WalletUseCase walletUseCase;
 
     public AdminGovernanceService(AdminRestaurantPort adminRestaurantPort,
                                   AdminOrderPort adminOrderPort,
@@ -70,7 +78,11 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
                                   PaginationPolicy paginationPolicy,
                                   AuditLogService auditLogService,
                                   OrderPaymentPort orderPaymentPort,
-                                  OrderClosureService orderClosureService) {
+                                  PaymentTransactionPort payments,
+                                  GeoPort geo,
+                                  OrderClosureService orderClosureService,
+                                  CatalogChangeEventPort catalogChangeEventPort,
+                                  WalletUseCase walletUseCase) {
         this.adminRestaurantPort = adminRestaurantPort;
         this.adminOrderPort = adminOrderPort;
         this.adminMenuItemPort = adminMenuItemPort;
@@ -81,7 +93,11 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
         this.paginationPolicy = paginationPolicy;
         this.auditLogService = auditLogService;
         this.orderPaymentPort = orderPaymentPort;
+        this.payments = payments;
+        this.geo = geo;
         this.orderClosureService = orderClosureService;
+        this.catalogChangeEventPort = catalogChangeEventPort;
+        this.walletUseCase = walletUseCase;
     }
 
     public PaginatedResult<RestaurantData> listRestaurants(String keyword, RestaurantStatus status, Integer page, Integer size) {
@@ -101,9 +117,17 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
         return toRestaurantData(restaurant);
     }
 
+    private void requireMerchant(UUID ownerId) {
+        var owner = adminUserPort.findById(ownerId).orElseThrow(() -> new NotFoundException("owner not found"));
+        if (owner.getRole() != UserRole.MERCHANT) {
+            throw new ValidationException("invalid restaurant owner", Map.of("ownerUserId", "must belong to a merchant"));
+        }
+    }
+
     public RestaurantData createRestaurant(com.foodya.backend.application.dto.AdminRestaurantCreateCommand command, UUID actorId) {
         Restaurant restaurant = new Restaurant();
         restaurant.setId(UUID.randomUUID());
+        requireMerchant(command.ownerUserId());
         restaurant.setOwnerUserId(command.ownerUserId());
         restaurant.setName(command.name());
         restaurant.setDescription(command.description());
@@ -113,6 +137,7 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
         restaurant.setStatus(command.status());
         restaurant.setLatitude(command.latitude());
         restaurant.setLongitude(command.longitude());
+        restaurant.setH3IndexRes9(geo.h3Res9(command.latitude().doubleValue(), command.longitude().doubleValue()));
         restaurant.setMaxDeliveryKm(command.maxDeliveryKm());
         restaurant.setCreatedAt(java.time.OffsetDateTime.now());
         restaurant.setUpdatedAt(restaurant.getCreatedAt());
@@ -125,6 +150,7 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
     public RestaurantData updateRestaurant(UUID restaurantId, com.foodya.backend.application.dto.AdminRestaurantUpdateCommand command, UUID actorId) {
         Restaurant restaurant = requireRestaurant(restaurantId);
         
+        requireMerchant(command.ownerUserId());
         restaurant.setOwnerUserId(command.ownerUserId());
         restaurant.setName(command.name());
         restaurant.setDescription(command.description());
@@ -134,6 +160,7 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
         restaurant.setStatus(command.status());
         restaurant.setLatitude(command.latitude());
         restaurant.setLongitude(command.longitude());
+        restaurant.setH3IndexRes9(geo.h3Res9(command.latitude().doubleValue(), command.longitude().doubleValue()));
         restaurant.setMaxDeliveryKm(command.maxDeliveryKm());
         restaurant.setUpdatedAt(java.time.OffsetDateTime.now());
 
@@ -262,6 +289,7 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
 
         MenuItem saved = adminMenuItemPort.save(item);
         auditLogService.securityEvent(actorId.toString(), "ADMIN_MENU_ITEM_CREATE", "MENU_ITEM", saved.getId().toString(), null, "created");
+        catalogChangeEventPort.menuItemChanged(saved.getId());
         return toMenuItemData(saved);
     }
 
@@ -296,12 +324,27 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
 
         MenuItem saved = adminMenuItemPort.save(item);
         auditLogService.securityEvent(actorId.toString(), "ADMIN_MENU_ITEM_UPDATE", "MENU_ITEM", saved.getId().toString(), null, "updated");
+        catalogChangeEventPort.menuItemChanged(saved.getId());
         return toMenuItemData(saved);
     }
 
+    @Override
+    public OrderData getOrderById(UUID orderId) {
+        return toOrderData(requireOrder(orderId));
+    }
+
+    @Override
     public OrderData updateOrderStatus(UUID orderId, OrderStatus targetStatus, UUID actorId) {
+        return payments.withOrderLock(orderId, () -> transitionOrder(orderId, targetStatus, actorId));
+    }
+
+    private OrderData transitionOrder(UUID orderId, OrderStatus targetStatus, UUID actorId) {
         Order order = requireOrder(orderId);
         OrderStatus current = order.getStatus();
+        if (current == targetStatus) return toOrderData(order);
+        if (targetStatus == OrderStatus.ASSIGNED && order.getDriverUserId() == null) {
+            throw new ValidationException("order has no assigned driver", Map.of("driver", "run a dispatch cycle first"));
+        }
         if (!isValidTransition(current, targetStatus)) {
             throw new ValidationException(
                     "invalid admin status transition",
@@ -311,6 +354,10 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
 
         UUID batchId = order.getBatchId();
         UUID driverUserId = order.getDriverUserId();
+        if (targetStatus == OrderStatus.DELIVERING) {
+            if (driverUserId == null) throw new ValidationException("order has no assigned driver", Map.of("driver", "assign a driver before pickup"));
+            walletUseCase.fundCodPickup(orderId, driverUserId);
+        }
         order.adminTransitionTo(targetStatus);
         orderClosureService.settleCodPayment(order, targetStatus);
         Order saved = adminOrderPort.save(order);
@@ -331,9 +378,18 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
     }
 
     public void deleteOrder(UUID orderId, UUID actorId) {
-        Order order = requireOrder(orderId);
-        adminOrderPort.delete(order);
-        auditLogService.securityEvent(actorId.toString(), "ADMIN_ORDER_DELETE", "ORDER", orderId.toString(), null, "hard-deleted");
+        payments.withOrderLock(orderId, () -> {
+            Order order = requireOrder(orderId);
+            if ((order.getStatus() != OrderStatus.FAILED && order.getStatus() != OrderStatus.CANCELLED)
+                    || order.getPaymentStatus() != PaymentStatus.UNPAID || order.getDriverUserId() != null
+                    || orderPaymentPort.findByOrderId(orderId).isPresent()
+                    || payments.findLatestByOrderId(orderId).isPresent()) {
+                throw new ConflictException("only closed, unassigned orders without payment records can be deleted");
+            }
+            adminOrderPort.delete(order);
+            auditLogService.securityEvent(actorId.toString(), "ADMIN_ORDER_DELETE", "ORDER", orderId.toString(), null, "hard-deleted");
+            return null;
+        });
     }
 
     public void hardDeleteMenuItem(UUID menuItemId, UUID actorId) {
@@ -341,6 +397,7 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
                 .orElseThrow(() -> new NotFoundException("menu item not found"));
         adminMenuItemPort.delete(menuItem);
         auditLogService.securityEvent(actorId.toString(), "ADMIN_MENU_ITEM_HARD_DELETE", "MENU_ITEM", menuItemId.toString(), null, "hard-deleted");
+        catalogChangeEventPort.menuItemChanged(menuItemId);
     }
 
     private void validatePrice(BigDecimal price) {
@@ -419,10 +476,6 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
     }
 
     private static boolean isValidTransition(OrderStatus current, OrderStatus target) {
-        if (current == target) {
-            return true;
-        }
-
         return switch (current) {
             case PENDING -> target == OrderStatus.ACCEPTED || target == OrderStatus.CANCELLED || target == OrderStatus.FAILED;
             case ACCEPTED -> target == OrderStatus.ASSIGNED || target == OrderStatus.CANCELLED || target == OrderStatus.FAILED;

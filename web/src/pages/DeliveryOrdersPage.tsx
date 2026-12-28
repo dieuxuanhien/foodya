@@ -1,87 +1,85 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Truck } from 'lucide-react';
-import {
-  getDeliveryOrders,
-  updateDeliveryStatus,
-  type DeliveryOrder,
-} from '../api/orders-delivery';
-import { PageHeader, LoadingCenter, EmptyState, StatusBadge, formatCurrency } from '../components/ui';
-
-const STATUS_OPTIONS = ['ASSIGNED', 'PREPARING', 'DELIVERING', 'SUCCESS', 'FAILED'];
+import { listBatches, getBatch, triggerCycle } from '../api/orders-delivery';
+import { ConfirmModal, EmptyState, LoadingCenter, PageHeader, StatusBadge, formatDate } from '../components/ui';
 
 export default function DeliveryOrdersPage() {
-  const qc = useQueryClient();
-  const [selectedOrder, setSelectedOrder] = useState<DeliveryOrder | null>(null);
-  const [editStatus, setEditStatus] = useState('');
-
-  const { data, isLoading } = useQuery({
-    queryKey: ['admin-delivery-orders'],
-    queryFn: getDeliveryOrders,
-  });
-
-  const mutStatus = useMutation({
-    mutationFn: (params: { orderId: string; status: string }) =>
-      updateDeliveryStatus(params.orderId, params.status),
+  const client = useQueryClient();
+  const [id, select] = useState('');
+  const [confirm, setConfirm] = useState(false);
+  const list = useQuery({ queryKey: ['admin-batches'], queryFn: listBatches });
+  const detail = useQuery({ queryKey: ['admin-batches', id], queryFn: () => getBatch(id), enabled: !!id });
+  const run = useMutation({
+    mutationFn: triggerCycle,
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['admin-delivery-orders'] });
-      setSelectedOrder(null);
+      setConfirm(false);
+      for (const key of ['admin-batches', 'admin-orders', 'admin-order-detail']) {
+        client.invalidateQueries({ queryKey: [key] });
+      }
     },
   });
-
-  const orders = data?.data?.data ?? [];
-
-  const handleUpdateStatus = () => {
-    if (selectedOrder && editStatus) {
-      mutStatus.mutate({ orderId: selectedOrder.id, status: editStatus });
-    }
-  };
-
+  const cycle = run.data?.data.data;
+  const batch = detail.data?.data.data;
+  const rows = list.data?.data.data ?? [];
   return (
     <div className="page-content">
       <PageHeader
-        title="Delivery Order Tracking"
-        subtitle="Monitor delivery assignments and update lifecycle status"
+        title="Delivery Batches"
+        subtitle="Assign eligible orders and monitor driver progress"
+        actions={
+          <>
+            <button className="btn btn-ghost" onClick={() => list.refetch()}>
+              Refresh
+            </button>
+            <button className="btn btn-primary" disabled={run.isPending} onClick={() => setConfirm(true)}>
+              Run dispatch cycle
+            </button>
+          </>
+        }
       />
-
+      {cycle && (
+        <p className="card-header" role="status">
+          {cycle.batchesCreated} batches · {cycle.ordersAssigned} orders assigned · {cycle.singleAssigned} single
+          assignments · {cycle.droppedOrders} dropped · {cycle.solverTimeMs} ms
+        </p>
+      )}
       <div className="card">
-        {isLoading ? (
+        {list.isLoading ? (
           <LoadingCenter />
-        ) : orders.length === 0 ? (
-          <EmptyState title="No delivery assignments found" desc="Assignments appear when orders move into delivery flow" />
+        ) : list.isError ? (
+          <EmptyState title="Could not load batches" />
+        ) : !rows.length ? (
+          <EmptyState title="No batches yet" />
         ) : (
           <div className="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>Order Code</th>
+                  <th>Batch</th>
+                  <th>Driver ID</th>
                   <th>Status</th>
-                  <th>Payment</th>
-                  <th>Total</th>
-                  <th>Action</th>
+                  <th>Distance</th>
+                  <th>Created</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {orders.map((o) => (
-                  <tr key={o.id}>
+                {rows.map((row) => (
+                  <tr key={row.batchId}>
+                    <td className="font-mono" title={row.batchId}>
+                      {row.batchId.slice(0, 8)}
+                    </td>
+                    <td>{row.driverUserId ?? 'Unassigned'}</td>
                     <td>
-                      <span className="font-mono">{o.orderCode}</span>
+                      <StatusBadge status={row.status} />
                     </td>
                     <td>
-                      <StatusBadge status={o.status} />
+                      {row.totalDistanceMeters == null ? '—' : (row.totalDistanceMeters / 1000).toFixed(2) + ' km'}
                     </td>
+                    <td>{formatDate(row.createdAt)}</td>
                     <td>
-                      <StatusBadge status={o.paymentStatus} />
-                    </td>
-                    <td style={{ fontWeight: 600 }}>
-                      {formatCurrency(o.totalAmount)}
-                    </td>
-                    <td>
-                      <button
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => { setSelectedOrder(o); setEditStatus(o.status); }}
-                      >
-                        <Truck size={13} /> Update
+                      <button className="btn btn-ghost btn-sm" onClick={() => select(row.batchId)}>
+                        Details
                       </button>
                     </td>
                   </tr>
@@ -91,41 +89,71 @@ export default function DeliveryOrdersPage() {
           </div>
         )}
       </div>
-
-      {selectedOrder && (
-        <div className="modal-backdrop" onClick={() => setSelectedOrder(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h2 className="modal-title">Update Delivery Status</h2>
-           
-            <div className="form-group">
-              <label className="form-label">Order</label>
-              <div className="text-muted">{selectedOrder.orderCode}</div>
-            </div>
-
-            <div className="form-group">
-              <label className="form-label" htmlFor="delivery-status">
-                New Status
-              </label>
-              <select
-                id="delivery-status"
-                className="select"
-                value={editStatus}
-                onChange={(e) => setEditStatus(e.target.value)}
-              >
-                {STATUS_OPTIONS.map((s) => <option key={s} value={s}>{s}</option>)}
-              </select>
-            </div>
-
+      {id && (
+        <div className="modal-backdrop" onClick={() => select('')}>
+          <div className="modal wide-modal" onClick={(e) => e.stopPropagation()}>
+            <h2 className="modal-title">Batch {id}</h2>
+            {detail.isLoading ? (
+              <LoadingCenter />
+            ) : !batch ? (
+              <EmptyState title="Could not load details" />
+            ) : (
+              <>
+                <p>
+                  Started {formatDate(batch.startedAt)} · Completed {formatDate(batch.completedAt)}
+                </p>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Order ID</th>
+                        <th>Pickup</th>
+                        <th>Delivery</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {batch.items.map((item) => (
+                        <tr key={item.id}>
+                          <td>{item.orderId}</td>
+                          <td>
+                            #{item.pickupIndex} ·{' '}
+                            {item.actualPickupAt
+                              ? formatDate(item.actualPickupAt)
+                              : 'ETA ' + formatDate(item.estimatedPickupAt)}
+                          </td>
+                          <td>
+                            #{item.deliveryIndex} ·{' '}
+                            {item.actualDeliveryAt
+                              ? formatDate(item.actualDeliveryAt)
+                              : 'ETA ' + formatDate(item.estimatedDeliveryAt)}
+                          </td>
+                          <td>
+                            <StatusBadge status={item.itemStatus} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
             <div className="modal-footer">
-              <button className="btn btn-ghost" onClick={() => setSelectedOrder(null)}>
+              <button className="btn btn-primary" onClick={() => select('')}>
                 Close
-              </button>
-              <button className="btn btn-primary" onClick={handleUpdateStatus} disabled={mutStatus.isPending}>
-                {mutStatus.isPending ? 'Updating...' : 'Update Status'}
               </button>
             </div>
           </div>
         </div>
+      )}
+      {confirm && (
+        <ConfirmModal
+          title="Run dispatch cycle?"
+          message="This may assign eligible orders to available drivers immediately."
+          onConfirm={() => run.mutate()}
+          onCancel={() => setConfirm(false)}
+          loading={run.isPending}
+        />
       )}
     </div>
   );

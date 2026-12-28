@@ -72,7 +72,7 @@ export function UserFormModal({ user, onClose, onSubmit, loading }: Props) {
                 <option value="CUSTOMER">CUSTOMER</option>
                 <option value="MERCHANT">MERCHANT</option>
                 <option value="ADMIN">ADMIN</option>
-                <option value="DRIVER">DRIVER</option>
+                <option value="DELIVERY">DELIVERY</option>
               </select>
             </div>
             <div style={{ flex: 1 }}>

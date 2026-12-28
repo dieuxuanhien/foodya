@@ -40,7 +40,8 @@ public final class AiChatApiMapper {
                 item.price(),
             item.distanceKm(),
             item.restaurantRating(),
-                item.reason()
+                item.reason(),
+                item.imageUrl()
         );
     }
 }

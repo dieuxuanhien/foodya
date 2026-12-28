@@ -32,7 +32,7 @@ function statusClass(s: string) {
   if (['ACTIVE', 'SUCCESS', 'APPROVED', 'PAID', 'SENT'].includes(up)) return 'badge-success';
   if (['PENDING', 'UNPAID', 'PENDING_APPROVAL'].includes(up)) return 'badge-warning';
   if (['LOCKED', 'REJECTED', 'CANCELLED', 'FAILED', 'DELETED'].includes(up)) return 'badge-danger';
-  if (['DELIVERING', 'ASSIGNED', 'ACCEPTED', 'PREPARING'].includes(up)) return 'badge-info';
+  if (['DELIVERING', 'ASSIGNED', 'ACCEPTED', 'PREPARING', 'PROCESSING', 'REFUNDED'].includes(up)) return 'badge-info';
   if (['INACTIVE', 'OPEN'].includes(up)) return 'badge-accent';
   return 'badge-muted';
 }

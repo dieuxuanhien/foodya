@@ -21,6 +21,24 @@ public interface AdminUserRepository extends JpaRepository<UserAccountPersistenc
             Pageable pageable
     );
 
+    @Query("""
+            SELECT (COUNT(o) > 0) FROM OrderPersistenceModel o
+            WHERE o.driverUserId = :userId AND o.status IN :statuses
+            """)
+    boolean hasDriverOrdersInStatuses(@Param("userId") UUID userId,
+                                      @Param("statuses") Collection<OrderStatus> statuses);
+
+    @Query(value = """
+            SELECT EXISTS (
+                SELECT 1 FROM wallet_accounts w
+                WHERE w.owner_user_id = :userId AND w.balance > 0
+            ) OR EXISTS (
+                SELECT 1 FROM wallet_withdrawal_requests r
+                WHERE r.owner_user_id = :userId AND r.status IN ('PENDING', 'PROCESSING')
+            )
+            """, nativeQuery = true)
+    boolean hasWalletFundsOrOpenWithdrawals(@Param("userId") UUID userId);
+
     java.util.Optional<UserAccountPersistenceModel> findByUsername(String username);
     java.util.Optional<UserAccountPersistenceModel> findByEmail(String email);
     java.util.Optional<UserAccountPersistenceModel> findByPhoneNumber(String phoneNumber);

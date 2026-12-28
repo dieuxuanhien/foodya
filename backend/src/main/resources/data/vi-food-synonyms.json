@@ -1,0 +1,18 @@
+{
+  "cay": ["spicy", "hot", "chili", "ot"],
+  "ngot": ["sweet", "dessert", "che"],
+  "man": ["savory", "salty"],
+  "chay": ["vegetarian", "vegan", "plant based"],
+  "bo": ["beef"],
+  "ga": ["chicken"],
+  "heo": ["pork"],
+  "hai san": ["seafood", "shrimp", "fish"],
+  "nuoc": ["soup", "broth"],
+  "lanh": ["cold", "iced", "mat"],
+  "nong": ["hot", "warm", "soup"],
+  "an sang": ["breakfast"],
+  "an trua": ["lunch"],
+  "an toi": ["dinner"],
+  "an vat": ["snack"],
+  "do uong": ["drink", "beverage"]
+}

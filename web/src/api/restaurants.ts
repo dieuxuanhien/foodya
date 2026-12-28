@@ -12,6 +12,9 @@ export interface Restaurant {
   reviewCount: number;
   addressLine: string;
   ownerUserId: string;
+  latitude: number;
+  longitude: number;
+  maxDeliveryKm: number;
   createdAt?: string;
 }
 
@@ -35,8 +38,12 @@ export const hardDeleteMenuItem = (id: string) =>
 export const getRestaurant = (id: string) =>
   api.get<{ data: Restaurant }>(`/admin/restaurants/${id}`);
 
+function restaurantBody({open, ...fields}: Partial<Restaurant>) {
+  return { ...fields, isOpen: open };
+}
+
 export const createRestaurant = (data: Partial<Restaurant>) =>
-  api.post<{ data: Restaurant }>('/admin/restaurants', data);
+  api.post<{ data: Restaurant }>('/admin/restaurants', restaurantBody(data));
 
 export const updateRestaurant = (id: string, data: Partial<Restaurant>) =>
-  api.put<{ data: Restaurant }>(`/admin/restaurants/${id}`, data);
+  api.put<{ data: Restaurant }>(`/admin/restaurants/${id}`, restaurantBody(data));

@@ -23,5 +23,9 @@ public interface AdminUserPort {
 
     boolean hasCustomerOrdersInStatuses(UUID userId, Collection<OrderStatus> statuses);
 
+    boolean hasDriverOrdersInStatuses(UUID userId, Collection<OrderStatus> statuses);
+
+    boolean hasWalletFundsOrOpenWithdrawals(UUID userId);
+
     boolean hasMerchantOrdersInStatuses(UUID userId, Collection<OrderStatus> statuses);
 }

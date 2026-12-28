@@ -16,7 +16,7 @@ import com.foodya.backend.interfaces.rest.dto.OrderStatusUpdateApiRequest;
 import com.foodya.backend.interfaces.rest.dto.OrderSummaryResponse;
 import com.foodya.backend.interfaces.rest.dto.PageMetadata;
 import com.foodya.backend.interfaces.rest.dto.MenuCategoryResponse;
-import com.foodya.backend.interfaces.rest.dto.RestaurantDetailResponse;
+import com.foodya.backend.interfaces.rest.dto.AdminRestaurantResponse;
 import com.foodya.backend.interfaces.rest.dto.MenuItemResponse;
 import com.foodya.backend.interfaces.rest.dto.UpdateMenuItemApiRequest;
 import com.foodya.backend.interfaces.rest.mapper.CommonApiMapper;
@@ -62,7 +62,7 @@ public class AdminGovernanceController {
 
     @Operation(summary = "List all restaurants", description = "Admin listing of restaurants across all merchants, filterable by keyword.")
     @GetMapping("/restaurants")
-    public ResponseEntity<ApiSuccessResponse<List<RestaurantDetailResponse>>> listRestaurants(@RequestParam(required = false) String q,
+    public ResponseEntity<ApiSuccessResponse<List<AdminRestaurantResponse>>> listRestaurants(@RequestParam(required = false) String q,
                                                                                                 @RequestParam(required = false) String status,
                                                                                                 @RequestParam(required = false) @Min(0) Integer page,
                                                                                                 @RequestParam(required = false) @Min(1) @Max(1000) Integer size,
@@ -70,8 +70,8 @@ public class AdminGovernanceController {
         RestaurantStatus restaurantStatus = parseRestaurantStatus(status);
         PaginatedResult<RestaurantData> result = adminGovernanceService.listRestaurants(q, restaurantStatus, page, size);
 
-        List<RestaurantDetailResponse> data = result.items().stream()
-                .map(CommonApiMapper::toRestaurantDetailResponse)
+        List<AdminRestaurantResponse> data = result.items().stream()
+                .map(AdminRestaurantResponse::from)
                 .toList();
 
         return ResponseEntity.ok(ApiSuccessResponse.of(
@@ -83,14 +83,14 @@ public class AdminGovernanceController {
 
     @Operation(summary = "Get restaurant detail", description = "Full admin view of one restaurant.")
     @GetMapping("/restaurants/{id}")
-    public ResponseEntity<ApiSuccessResponse<RestaurantDetailResponse>> getRestaurantById(@PathVariable String id, HttpServletRequest request) {
+    public ResponseEntity<ApiSuccessResponse<AdminRestaurantResponse>> getRestaurantById(@PathVariable String id, HttpServletRequest request) {
         RestaurantData restaurant = adminGovernanceService.getRestaurantById(parseUuid(id, "id"));
-        return ResponseEntity.ok(ApiSuccessResponse.of(CommonApiMapper.toRestaurantDetailResponse(restaurant), RequestTrace.from(request)));
+        return ResponseEntity.ok(ApiSuccessResponse.of(AdminRestaurantResponse.from(restaurant), RequestTrace.from(request)));
     }
 
     @Operation(summary = "Create restaurant", description = "Admin creates a restaurant on behalf of a merchant.")
     @PostMapping("/restaurants")
-    public ResponseEntity<ApiSuccessResponse<RestaurantDetailResponse>> createRestaurant(Authentication authentication,
+    public ResponseEntity<ApiSuccessResponse<AdminRestaurantResponse>> createRestaurant(Authentication authentication,
                                                                                          @Valid @RequestBody com.foodya.backend.interfaces.rest.dto.AdminRestaurantCreateRequest req,
                                                                                          HttpServletRequest request) {
         var command = new com.foodya.backend.application.dto.AdminRestaurantCreateCommand(
@@ -98,12 +98,12 @@ public class AdminGovernanceController {
                 req.isOpen(), req.status(), req.latitude(), req.longitude(), req.maxDeliveryKm()
         );
         RestaurantData restaurant = adminGovernanceService.createRestaurant(command, CurrentUser.userId(authentication));
-        return ResponseEntity.status(HttpStatus.CREATED).body(ApiSuccessResponse.of(CommonApiMapper.toRestaurantDetailResponse(restaurant), RequestTrace.from(request)));
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiSuccessResponse.of(AdminRestaurantResponse.from(restaurant), RequestTrace.from(request)));
     }
 
     @Operation(summary = "Update restaurant", description = "Admin edit of restaurant profile fields.")
     @PutMapping("/restaurants/{id}")
-    public ResponseEntity<ApiSuccessResponse<RestaurantDetailResponse>> updateRestaurant(Authentication authentication,
+    public ResponseEntity<ApiSuccessResponse<AdminRestaurantResponse>> updateRestaurant(Authentication authentication,
                                                                                          @PathVariable String id,
                                                                                          @Valid @RequestBody com.foodya.backend.interfaces.rest.dto.AdminRestaurantUpdateRequest req,
                                                                                          HttpServletRequest request) {
@@ -112,25 +112,25 @@ public class AdminGovernanceController {
                 req.isOpen(), req.status(), req.latitude(), req.longitude(), req.maxDeliveryKm()
         );
         RestaurantData restaurant = adminGovernanceService.updateRestaurant(parseUuid(id, "id"), command, CurrentUser.userId(authentication));
-        return ResponseEntity.ok(ApiSuccessResponse.of(CommonApiMapper.toRestaurantDetailResponse(restaurant), RequestTrace.from(request)));
+        return ResponseEntity.ok(ApiSuccessResponse.of(AdminRestaurantResponse.from(restaurant), RequestTrace.from(request)));
     }
 
     @Operation(summary = "Approve restaurant", description = "Sets the restaurant status to ACTIVE, which makes it visible in the public catalog. Allowed from any current status.")
     @PostMapping("/restaurants/{id}/approve")
-    public ResponseEntity<ApiSuccessResponse<RestaurantDetailResponse>> approveRestaurant(Authentication authentication,
+    public ResponseEntity<ApiSuccessResponse<AdminRestaurantResponse>> approveRestaurant(Authentication authentication,
                                                                                             @PathVariable String id,
                                                                                             HttpServletRequest request) {
         RestaurantData restaurant = adminGovernanceService.approveRestaurant(parseUuid(id, "id"), CurrentUser.userId(authentication));
-        return ResponseEntity.ok(ApiSuccessResponse.of(CommonApiMapper.toRestaurantDetailResponse(restaurant), RequestTrace.from(request)));
+        return ResponseEntity.ok(ApiSuccessResponse.of(AdminRestaurantResponse.from(restaurant), RequestTrace.from(request)));
     }
 
     @Operation(summary = "Reject restaurant", description = "Moves a PENDING restaurant to REJECTED.")
     @PostMapping("/restaurants/{id}/reject")
-    public ResponseEntity<ApiSuccessResponse<RestaurantDetailResponse>> rejectRestaurant(Authentication authentication,
+    public ResponseEntity<ApiSuccessResponse<AdminRestaurantResponse>> rejectRestaurant(Authentication authentication,
                                                                                             @PathVariable String id,
                                                                                             HttpServletRequest request) {
         RestaurantData restaurant = adminGovernanceService.rejectRestaurant(parseUuid(id, "id"), CurrentUser.userId(authentication));
-        return ResponseEntity.ok(ApiSuccessResponse.of(CommonApiMapper.toRestaurantDetailResponse(restaurant), RequestTrace.from(request)));
+        return ResponseEntity.ok(ApiSuccessResponse.of(AdminRestaurantResponse.from(restaurant), RequestTrace.from(request)));
     }
 
     @Operation(summary = "Delete restaurant", description = "Permanently deletes the restaurant. Blocked with 409 while it has orders in progress.")
@@ -221,6 +221,13 @@ public class AdminGovernanceController {
     }
 
     @Operation(summary = "Override order status", description = "Sets an order status along the allowed transition model (not arbitrary). A paid order moved to CANCELLED or FAILED is refunded, and a cancelled order releases its driver.")
+    @GetMapping("/orders/{id}")
+    public ResponseEntity<ApiSuccessResponse<OrderDetailResponse>> getOrderById(@PathVariable String id,
+                                                                                 HttpServletRequest request) {
+        OrderData order = adminGovernanceService.getOrderById(parseUuid(id, "id"));
+        return ResponseEntity.ok(ApiSuccessResponse.of(toOrderDetail(order), RequestTrace.from(request)));
+    }
+
     @PatchMapping("/orders/{id}/status")
     public ResponseEntity<ApiSuccessResponse<OrderDetailResponse>> updateOrderStatus(Authentication authentication,
                                                                                       @PathVariable String id,

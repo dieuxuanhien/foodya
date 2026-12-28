@@ -71,6 +71,9 @@ public class SecurityConfig {
                                 "/api/v1/payments/vnpay/**"
                         ).permitAll()
                     .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
+                    .requestMatchers("/api/v1/merchant/wallet", "/api/v1/merchant/wallet/**").hasRole("MERCHANT")
+                    .requestMatchers("/api/v1/delivery/wallet", "/api/v1/delivery/wallet/**").hasRole("DELIVERY")
+                    .requestMatchers("/api/v1/customer/wallet", "/api/v1/customer/wallet/**").hasRole("CUSTOMER")
                     .requestMatchers("/api/v1/merchant/**").hasAnyRole("MERCHANT", "ADMIN")
                     .requestMatchers("/api/v1/delivery/**").hasAnyRole("DELIVERY", "ADMIN")
                         .anyRequest().authenticated())
@@ -97,7 +100,7 @@ public class SecurityConfig {
 
         configuration.setAllowedOrigins(allowedOrigins);
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept", "Origin", "X-Trace-Id"));
+        configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept", "Origin", "X-Trace-Id", "Idempotency-Key"));
         configuration.setExposedHeaders(List.of("X-Trace-Id"));
         configuration.setAllowCredentials(false);
         configuration.setMaxAge(3600L);

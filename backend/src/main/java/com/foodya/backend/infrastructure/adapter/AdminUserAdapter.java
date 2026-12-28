@@ -86,6 +86,16 @@ public class AdminUserAdapter implements AdminUserPort {
     }
 
     @Override
+    public boolean hasDriverOrdersInStatuses(UUID userId, Collection<OrderStatus> statuses) {
+        return repository.hasDriverOrdersInStatuses(userId, statuses);
+    }
+
+    @Override
+    public boolean hasWalletFundsOrOpenWithdrawals(UUID userId) {
+        return repository.hasWalletFundsOrOpenWithdrawals(userId);
+    }
+
+    @Override
     public boolean hasCustomerOrdersInStatuses(UUID userId, Collection<OrderStatus> statuses) {
         return repository.hasCustomerOrdersInStatuses(Objects.requireNonNull(userId), Objects.requireNonNull(statuses));
     }

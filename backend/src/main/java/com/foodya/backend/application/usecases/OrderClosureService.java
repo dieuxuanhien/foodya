@@ -4,6 +4,7 @@ import com.foodya.backend.application.event.OrderNotificationEvent;
 import com.foodya.backend.application.exception.NotFoundException;
 import com.foodya.backend.application.exception.ValidationException;
 import com.foodya.backend.application.ports.in.PaymentUseCase;
+import com.foodya.backend.application.ports.in.WalletUseCase;
 import com.foodya.backend.application.ports.out.DriverOnlineSessionPort;
 import com.foodya.backend.application.ports.out.OrderBatchPort;
 import com.foodya.backend.application.ports.out.OrderEventPublisherPort;
@@ -15,6 +16,7 @@ import com.foodya.backend.domain.entities.Order;
 import com.foodya.backend.domain.entities.OrderPayment;
 import com.foodya.backend.domain.entities.Restaurant;
 import com.foodya.backend.domain.value_objects.OrderStatus;
+import com.foodya.backend.domain.value_objects.PaymentMethod;
 import com.foodya.backend.domain.value_objects.PaymentStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,12 +31,11 @@ import java.util.UUID;
  *
  * <p>Every caller (customer cancel, merchant reject, driver release, admin override, timeouts) goes
  * through here so these side effects cannot be forgotten on one path. Refunds are delegated to the
- * payment layer, which is idempotent per order.
+ * payment layer, which credits the customer's wallet once per payment.
  */
 public class OrderClosureService {
 
     private static final Logger log = LoggerFactory.getLogger(OrderClosureService.class);
-    private static final String SYSTEM_IP = "127.0.0.1";
 
     private final OrderManagementPort orderManagementPort;
     private final OrderBatchPort orderBatchPort;
@@ -44,6 +45,7 @@ public class OrderClosureService {
     private final OrderEventPublisherPort orderEventPublisherPort;
     private final PaymentUseCase paymentUseCase;
     private final SystemParameterPort systemParameterPort;
+    private final WalletUseCase walletUseCase;
 
     public OrderClosureService(OrderManagementPort orderManagementPort,
                                OrderBatchPort orderBatchPort,
@@ -52,7 +54,8 @@ public class OrderClosureService {
                                RestaurantPort restaurantPort,
                                OrderEventPublisherPort orderEventPublisherPort,
                                PaymentUseCase paymentUseCase,
-                               SystemParameterPort systemParameterPort) {
+                               SystemParameterPort systemParameterPort,
+                               WalletUseCase walletUseCase) {
         this.orderManagementPort = orderManagementPort;
         this.orderBatchPort = orderBatchPort;
         this.driverOnlineSessionPort = driverOnlineSessionPort;
@@ -61,6 +64,7 @@ public class OrderClosureService {
         this.orderEventPublisherPort = orderEventPublisherPort;
         this.paymentUseCase = paymentUseCase;
         this.systemParameterPort = systemParameterPort;
+        this.walletUseCase = walletUseCase;
     }
 
     /**
@@ -94,11 +98,19 @@ public class OrderClosureService {
     public boolean onClosed(Order order, UUID batchId, UUID driverUserId, String actor, String reason) {
         releaseBatchItem(batchId, order.getId());
         releaseDriverSlot(driverUserId, order.getId());
-        if (order.getPaymentStatus() != PaymentStatus.PAID) {
+        // Restore the COD float after a failed delivery. Merchant proceeds already credited remain a platform cost.
+        if (driverUserId != null && order.getPaymentMethod() == PaymentMethod.COD) {
+            walletUseCase.refundCodAdvanceOnFailure(order.getId(), driverUserId);
+        }
+        if (order.getPaymentMethod() == PaymentMethod.COD || order.getPaymentStatus() != PaymentStatus.PAID) {
             return false;
         }
         try {
-            return paymentUseCase.refundOrder(order.getId(), actor, SYSTEM_IP, reason).refunded();
+            boolean refunded = paymentUseCase.refundOrder(order.getId(), actor, reason).refunded();
+            // The wallet credit committed using a freshly locked copy of the order.
+            // Reflect the result in the response without saving this stale copy.
+            if (refunded && order.getPaymentStatus() == PaymentStatus.PAID) order.markRefunded();
+            return refunded;
         } catch (RuntimeException ex) {
             // The retry sweep picks it up: the transaction stays COMPLETED while the order is closed.
             log.warn("Refund for order {} failed, will be retried", order.getOrderCode(), ex);
@@ -114,6 +126,7 @@ public class OrderClosureService {
 
     /** Call after a non-batch delivery completed: the driver can take another order. */
     public void onDelivered(UUID driverUserId, UUID orderId) {
+        if (driverUserId != null) walletUseCase.creditDriverEarningOnDelivery(orderId, driverUserId);
         releaseDriverSlot(driverUserId, orderId);
     }
 
@@ -122,6 +135,7 @@ public class OrderClosureService {
      * the order succeeds and failed when it fails; online orders are not touched.
      */
     public void settleCodPayment(Order order, OrderStatus terminalStatus) {
+        if (order.getPaymentMethod() != PaymentMethod.COD) return;
         if (terminalStatus == OrderStatus.SUCCESS) {
             order.syncCodPaymentStatus(PaymentStatus.PAID);
         } else if (terminalStatus == OrderStatus.FAILED) {

@@ -7,8 +7,12 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 public interface PaymentTransactionPort {
+
+    /** Serialize updates for one order, including its payment, refund and wallet ledger. */
+    <T> T withOrderLock(UUID orderId, Supplier<T> work);
 
     PaymentTransaction save(PaymentTransaction transaction);
 

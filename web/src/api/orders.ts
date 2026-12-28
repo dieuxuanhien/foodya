@@ -30,3 +30,11 @@ export const updateOrderStatus = (id: string, status: string) =>
 
 export const deleteOrder = (id: string) =>
   api.delete(`/admin/orders/${id}`);
+
+export async function refundOrder({ id, reason }: { id: string; reason: string }) {
+  const { data } = await api.post<{ data: { refunded: boolean; message: string } }>(
+    `/admin/orders/${id}/refund`, { reason },
+  );
+  if (!data.data.refunded) throw new Error(data.data.message);
+  return data.data;
+}

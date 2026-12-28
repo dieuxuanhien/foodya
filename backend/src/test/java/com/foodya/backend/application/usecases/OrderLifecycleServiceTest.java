@@ -1,6 +1,7 @@
 package com.foodya.backend.application.usecases;
 
 import com.foodya.backend.application.dto.OrderDetailView;
+import com.foodya.backend.application.ports.in.WalletUseCase;
 import com.foodya.backend.application.ports.out.DeliveryRouteQueryPort;
 import com.foodya.backend.application.ports.out.DeliveryTrackingPointPort;
 import com.foodya.backend.application.ports.out.DriverMatchingPort;
@@ -75,7 +76,8 @@ class OrderLifecycleServiceTest {
                 driverMatchingPort,
                 driverOnlineSessionPort,
                 deliveryRouteQueryPort,
-                orderClosureService
+                orderClosureService,
+                mock(WalletUseCase.class)
         );
     }
 

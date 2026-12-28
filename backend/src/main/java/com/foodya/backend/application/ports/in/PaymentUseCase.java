@@ -28,8 +28,8 @@ public interface PaymentUseCase {
 
     PaymentStatusView getPaymentStatus(UUID orderId, UUID customerUserId);
 
-    /** Refunds a paid online order in full. Idempotent once refunded. */
-    PaymentRefundView refundOrder(UUID orderId, String actor, String ipAddress, String reason);
+    /** Credits the confirmed online payment to the customer's Foodya wallet once. */
+    PaymentRefundView refundOrder(UUID orderId, String actor, String reason);
 
     /**
      * Marks online payments that were started but never confirmed within {@code age} as failed.

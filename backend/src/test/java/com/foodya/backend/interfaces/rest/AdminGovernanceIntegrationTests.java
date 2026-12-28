@@ -181,44 +181,28 @@ class AdminGovernanceIntegrationTests {
                 .content("""
                     {"status":"ASSIGNED"}
                     """))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.status").value("ASSIGNED"));
+            .andExpect(status().isUnprocessableEntity());
 
-        mockMvc.perform(patch("/api/v1/admin/orders/{id}/status", order.getId())
-                .header("Authorization", "Bearer " + adminToken)
-            .contentType(Objects.requireNonNull(MediaType.APPLICATION_JSON))
-                .content("""
-                    {"status":"DELIVERING"}
-                    """))
-            .andExpect(status().isUnprocessableEntity())
-            .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        mockMvc.perform(get("/api/v1/admin/orders/{id}", order.getId())
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("ACCEPTED"))
+                .andExpect(jsonPath("$.data.paymentMethod").value("COD"))
+                .andExpect(jsonPath("$.data.totalAmount").value(115000));
 
-        mockMvc.perform(patch("/api/v1/admin/orders/{id}/status", order.getId())
-                .header("Authorization", "Bearer " + adminToken)
-            .contentType(Objects.requireNonNull(MediaType.APPLICATION_JSON))
-                .content("""
-                    {"status":"PREPARING"}
-                    """))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.status").value("PREPARING"));
-
-        mockMvc.perform(patch("/api/v1/admin/orders/{id}/status", order.getId())
-                .header("Authorization", "Bearer " + adminToken)
-            .contentType(Objects.requireNonNull(MediaType.APPLICATION_JSON))
-                .content("""
-                    {"status":"DELIVERING"}
-                    """))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.status").value("DELIVERING"));
+        mockMvc.perform(get("/api/v1/admin/restaurants/{id}", restaurant.getId())
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.ownerUserId").value(merchant.getId().toString()))
+                .andExpect(jsonPath("$.data.name").value(restaurant.getName()));
 
         mockMvc.perform(patch("/api/v1/admin/orders/{id}/status", order.getId())
                         .header("Authorization", "Bearer " + adminToken)
-            .contentType(Objects.requireNonNull(MediaType.APPLICATION_JSON))
+                        .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"status":"SUCCESS"}
+                                {"status":"CANCELLED"}
                                 """))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.status").value("SUCCESS"));
+                .andExpect(status().isOk());
 
         mockMvc.perform(delete("/api/v1/admin/orders/{id}", order.getId())
                         .header("Authorization", "Bearer " + adminToken))
@@ -227,6 +211,35 @@ class AdminGovernanceIntegrationTests {
         mockMvc.perform(delete("/api/v1/admin/menu-items/{id}", menuItem.getId())
                         .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void adminCanCreateAndUpdateMerchantLocationWithoutLosingOpeningStatus() throws Exception {
+        UserAccount admin = saveUser("admin_location", "location@foodya.test", "+84990100005", UserRole.ADMIN, "Admin@123");
+        UserAccount merchant = saveUser("merchant_location", "location_mer@foodya.test", "+84990100015", UserRole.MERCHANT, "Mer@12345");
+        String auth = "Bearer " + login(admin.getUsername(), "Admin@123");
+        String body = """
+                {"ownerUserId":"%s","name":"Location Test","cuisineType":"Vietnamese",
+                 "addressLine":"Test street","latitude":10.775,"longitude":106.700,
+                 "status":"PENDING","isOpen":true,"maxDeliveryKm":8}
+                """.formatted(merchant.getId());
+        String response = mockMvc.perform(post("/api/v1/admin/restaurants").header("Authorization", auth)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.data.open").value(true))
+                .andExpect(jsonPath("$.data.ownerUserId").value(merchant.getId().toString()))
+                .andExpect(jsonPath("$.data.h3IndexRes9").isNotEmpty())
+                .andReturn().getResponse().getContentAsString();
+        var created = new com.fasterxml.jackson.databind.ObjectMapper().readTree(response).get("data");
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(
+                        "/api/v1/admin/restaurants/{id}", created.get("id").asText())
+                        .header("Authorization", auth).contentType(MediaType.APPLICATION_JSON)
+                        .content(body.replace("10.775", "10.900")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.open").value(true))
+                .andExpect(jsonPath("$.data.h3IndexRes9").value(org.hamcrest.Matchers.not(created.get("h3IndexRes9").asText())));
+        mockMvc.perform(post("/api/v1/admin/restaurants").header("Authorization", auth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body.replace(merchant.getId().toString(), admin.getId().toString())))
+                .andExpect(status().isUnprocessableEntity());
     }
 
     @Test

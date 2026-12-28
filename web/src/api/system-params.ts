@@ -24,6 +24,9 @@ const normalizeParam = (param: RawSystemParam): SystemParam => ({
 const normalizeParamList = (raw: RawSystemParam[] | undefined): SystemParam[] =>
   (raw ?? []).map(normalizeParam).filter((param) => Boolean(param.key));
 
+export const rebuildCatalog = () =>
+  api.post<{ data: { jobId: string; status: 'ACCEPTED' | 'ALREADY_RUNNING' } }>('/admin/ai/rebuild-catalog-embeddings');
+
 export const getSystemParams = () =>
   api.get<{ data: RawSystemParam[] }>('/admin/system-parameters').then((res) => ({
     ...res,

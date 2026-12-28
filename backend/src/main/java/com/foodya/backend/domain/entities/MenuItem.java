@@ -6,6 +6,8 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.UUID;
 
+import com.foodya.backend.domain.value_objects.MenuItemMetadata;
+
 /**
  * DOMAIN ENTITY: MenuItem
  *
@@ -39,6 +41,16 @@ public class MenuItem {
     private OffsetDateTime createdAt;
 
     private OffsetDateTime updatedAt;
+
+    private MenuItemMetadata metadata;
+
+    public MenuItemMetadata getMetadata() {
+        return metadata;
+    }
+
+    public void setMetadata(MenuItemMetadata metadata) {
+        this.metadata = metadata;
+    }
 
     public UUID getId() {
         return id;
@@ -142,6 +154,21 @@ public class MenuItem {
 
     public void setUpdatedAt(OffsetDateTime updatedAt) {
         this.updatedAt = updatedAt;
+    }
+
+    /**
+     * True when this item must be excluded for an active allergen constraint.
+     *
+     * <p>Allergens are a positive list of what the dish contains. An item with no metadata,
+     * an empty allergen list, or the explicit {@code unknown} marker cannot be proven safe,
+     * so it is excluded exactly like an item that lists a matching allergen. An absent
+     * constraint excludes nothing.
+     */
+    public boolean hasUnknownOrConflictingAllergens(Set<String> constraints) {
+        if (constraints == null || constraints.isEmpty()) {
+            return false;
+        }
+        return metadata == null || metadata.containsAnyAllergen(constraints);
     }
 
     /**

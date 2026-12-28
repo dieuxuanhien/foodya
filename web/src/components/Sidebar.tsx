@@ -2,9 +2,10 @@ import { NavLink, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard, Users, Store, ShoppingBag,
   BarChart2, Settings, Bell, LogOut,
-  Tag, UtensilsCrossed, Truck, Shield,
+  Tag, UtensilsCrossed, Truck, Shield, WalletCards,
 } from 'lucide-react';
 import { useAuthStore } from '../store/auth';
+import { useQueryClient } from '@tanstack/react-query';
 import { logout } from '../api/auth';
 
 const NAV = [
@@ -15,7 +16,8 @@ const NAV = [
     { to: '/users', icon: Users, label: 'Users' },
     { to: '/restaurants', icon: Store, label: 'Restaurants' },
     { to: '/orders', icon: ShoppingBag, label: 'Orders' },
-    { to: '/delivery-orders', icon: Truck, label: 'Delivery Orders' },
+    { to: '/delivery-orders', icon: Truck, label: 'Delivery Batches' },
+    { to: '/wallets', icon: WalletCards, label: 'Wallet Operations' },
   ]},
   { label: 'Catalog Management', items: [
     { to: '/categories', icon: Tag, label: 'Categories' },
@@ -34,9 +36,11 @@ const NAV = [
 export default function Sidebar() {
   const { username, refreshToken, clear } = useAuthStore();
   const nav = useNavigate();
+  const cache = useQueryClient();
 
   const handleLogout = async () => {
     try { if (refreshToken) await logout(refreshToken); } catch (_) { /* ignore */ }
+    cache.clear();
     clear();
     nav('/login');
   };

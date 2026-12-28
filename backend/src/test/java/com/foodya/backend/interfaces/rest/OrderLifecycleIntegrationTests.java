@@ -108,6 +108,7 @@ class OrderLifecycleIntegrationTests {
         menuCategoryRepository.deleteAll();
         restaurantRepository.deleteAll();
         userAccountRepository.deleteAll();
+        userAccountRepository.flush();
         driver = seedUser("integration-driver", UserRole.DELIVERY);
     }
 
@@ -162,13 +163,23 @@ class OrderLifecycleIntegrationTests {
                 .andExpect(jsonPath("$.data[0].lng").value(106.7));
     }
 
+    @Autowired
+    private com.foodya.backend.application.ports.out.WalletPort wallets;
+
     @Test
+    @org.springframework.transaction.annotation.Transactional
     void deliverySuccessMarksCodOrderPaidAndMirrorsPaymentRow() throws Exception {
         UserAccount customer = seedUser("customer-c", UserRole.CUSTOMER);
         UserAccount merchant = seedUser("merchant-c", UserRole.MERCHANT);
         UserAccount delivery = driver;
+        userAccountRepository.flush();
+        String ref = "TOPUP" + System.nanoTime();
+        BigDecimal amount = new BigDecimal("60000");
+        wallets.createAdvanceTopUp(driver.getId(), UUID.randomUUID(), amount, ref);
+        wallets.completeTopUp(ref, amount, "BANK" + ref);
         Restaurant restaurant = seedRestaurant(merchant, "Payment Store");
         Order order = seedOrder(customer, restaurant, OrderStatus.ASSIGNED);
+        orderRepository.flush();
 
         String deliveryToken = tokenService.issueAccessToken(delivery, UUID.randomUUID().toString());
 

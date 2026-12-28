@@ -6,6 +6,7 @@ import com.foodya.backend.application.exception.ValidationException;
 import com.foodya.backend.application.exception.NotFoundException;
 import com.foodya.backend.application.ports.in.DeliveryRouteUseCase;
 import com.foodya.backend.application.ports.in.OrderBatchingUseCase;
+import com.foodya.backend.application.ports.in.WalletUseCase;
 import com.foodya.backend.application.ports.out.*;
 import com.foodya.backend.domain.entities.*;
 import com.foodya.backend.domain.value_objects.*;
@@ -58,6 +59,7 @@ public class OrderBatchingService implements OrderBatchingUseCase {
     private final RestaurantPort restaurantPort;
     private final DeliveryRouteUseCase deliveryRouteUseCase;
     private final OrderClosureService orderClosureService;
+    private final WalletUseCase walletUseCase;
 
     public OrderBatchingService(OrderManagementPort orderManagementPort,
                                 DriverOnlineSessionPort driverOnlineSessionPort,
@@ -70,7 +72,8 @@ public class OrderBatchingService implements OrderBatchingUseCase {
                                 DriverMatchingPort driverMatchingPort,
                                 RestaurantPort restaurantPort,
                                 DeliveryRouteUseCase deliveryRouteUseCase,
-                                OrderClosureService orderClosureService) {
+                                OrderClosureService orderClosureService,
+                                WalletUseCase walletUseCase) {
         this.orderManagementPort = orderManagementPort;
         this.driverOnlineSessionPort = driverOnlineSessionPort;
         this.distanceMatrixPort = distanceMatrixPort;
@@ -83,6 +86,7 @@ public class OrderBatchingService implements OrderBatchingUseCase {
         this.restaurantPort = restaurantPort;
         this.deliveryRouteUseCase = deliveryRouteUseCase;
         this.orderClosureService = orderClosureService;
+        this.walletUseCase = walletUseCase;
     }
 
     @Override
@@ -384,11 +388,6 @@ public class OrderBatchingService implements OrderBatchingUseCase {
             throw new ForbiddenException("Batch does not belong to this driver");
         }
 
-        // Activate batch on first pickup
-        if (batch.getStatus() == BatchStatus.PENDING) {
-            batch.activate();
-            orderBatchPort.save(batch);
-        }
         BatchOrderItem item = orderBatchPort.findBatchItemByBatchIdAndOrderId(batchId, orderId)
                 .orElseThrow(() -> new NotFoundException("Order not found in batch"));
         try {
@@ -396,6 +395,14 @@ public class OrderBatchingService implements OrderBatchingUseCase {
         } catch (IllegalStateException ex) {
             throw new ValidationException("order cannot be picked up in its current state",
                     Map.of("itemStatus", item.getItemStatus().name()));
+        }
+        // The wallet hold succeeds before the pickup is persisted; an underfunded driver cannot take the COD order.
+        walletUseCase.fundCodPickup(orderId, driverUserId);
+
+        // Activate batch on first pickup.
+        if (batch.getStatus() == BatchStatus.PENDING) {
+            batch.activate();
+            orderBatchPort.save(batch);
         }
         orderBatchPort.saveBatchItem(item);
 
@@ -429,28 +436,22 @@ public class OrderBatchingService implements OrderBatchingUseCase {
             throw new ValidationException("order cannot be delivered in its current state",
                     Map.of("itemStatus", item.getItemStatus().name()));
         }
+        Order order = orderManagementPort.findById(orderId)
+                .orElseThrow(() -> new NotFoundException("Order not found"));
+        if (order.getStatus() == OrderStatus.ASSIGNED || order.getStatus() == OrderStatus.PREPARING) {
+            // Reserve the COD float before marking the batch item delivered. Insufficient funds must leave both states untouched.
+            walletUseCase.fundCodPickup(orderId, driverUserId);
+            order.deliveryStart();
+        } else if (order.getStatus() != OrderStatus.DELIVERING) {
+            throw new ValidationException("order cannot be delivered in its current state",
+                    Map.of("status", "must be ASSIGNED, PREPARING or DELIVERING"));
+        }
+        order.deliveryFinish(OrderStatus.SUCCESS);
+        orderClosureService.settleCodPayment(order, OrderStatus.SUCCESS);
+        orderManagementPort.save(order);
         orderBatchPort.saveBatchItem(item);
-
-        Order order = orderManagementPort.findById(orderId).orElse(null);
-        boolean delivered = false;
-        if (order != null) {
-            if (order.getStatus() == OrderStatus.ASSIGNED || order.getStatus() == OrderStatus.PREPARING) {
-                order.deliveryStart();
-            }
-            if (order.getStatus() == OrderStatus.DELIVERING) {
-                order.deliveryFinish(OrderStatus.SUCCESS);
-                orderClosureService.settleCodPayment(order, OrderStatus.SUCCESS);
-                orderManagementPort.save(order);
-                publishOrderEvent(order, "ORDER_SUCCESS", "Order " + order.getOrderCode() + " delivered");
-                delivered = true;
-            } else {
-                log.warn("Order {} in status {} cannot be completed via batch delivery",
-                        order.getOrderCode(), order.getStatus());
-            }
-        }
-        if (delivered) {
-            orderClosureService.onDelivered(driverUserId, orderId);
-        }
+        publishOrderEvent(order, "ORDER_SUCCESS", "Order " + order.getOrderCode() + " delivered");
+        orderClosureService.onDelivered(driverUserId, orderId);
         orderBatchPort.refreshBatchStatus(batchId);
         return item;
     }
