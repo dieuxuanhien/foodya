@@ -12,6 +12,7 @@ This document lists deterministic seeded accounts available from Flyway seeds an
 
 - `backend/src/main/resources/db/migration/V10__seed_test_data_hcmc.sql`
 - `backend/src/main/resources/db/migration/V12__seed_api_route_smoke_data.sql`
+- `backend/src/main/java/db/migration/V49__seed_demo_wallets.java`
 
 ## Credentials
 
@@ -41,6 +42,24 @@ All accounts below use the same password:
 | CUSTOMER | `customer_bob` | `bob@foodya.local` | `77777777-7777-7777-7777-777777777777` |
 | CUSTOMER | `customer_carol` | `carol@foodya.local` | `88888888-8888-8888-8888-888888888888` |
 | CUSTOMER | `customer_david` | `david@foodya.local` | `99999999-9999-9999-9999-999999999999` |
+
+## Demo ví và đối soát từ V49
+
+Khi khởi động backend từ thư mục `backend/`, Spring Boot đọc `.env` và Flyway chạy migration còn thiếu. V49 chạy một lần cho bộ tài khoản V10/V12 gốc nếu các tài khoản còn hoạt động và chưa có ví. Khởi động lại không đặt lại số dư hoặc tạo thêm yêu cầu. Dùng `spring.flyway.placeholders.walletdemo=false` trước lần chạy V49 nếu muốn bỏ qua dữ liệu ví demo. Các mã bắt đầu bằng `DEMO49-` và tài khoản ngân hàng `DEMO-*` chỉ dùng để mô phỏng.
+
+| Tài khoản | Ví | Số dư khả dụng ngay sau V49 |
+| --- | --- | ---: |
+| `api_merchant` | Merchant | 127.800 đ |
+| `api_delivery` | Chính | 10.000 đ |
+| `api_delivery` | Ứng | 396.000 đ |
+| `api_customer` | Khách hàng | 25.000 đ |
+| `delivery_user` | Chính | 0 đ |
+| `delivery_user` | Ứng | 50.000 đ |
+
+- **Rút tiền** — Dùng `api_admin` mở Wallet Operations. Có ba yêu cầu chờ xử lý của merchant, tài xế và khách hàng, một yêu cầu đang xử lý, ba biên nhận đã trả, một yêu cầu bị từ chối và một yêu cầu đã hủy. Các khoản chờ đã được trừ khỏi số dư khả dụng. Khi ghi nhận đã chuyển, nhập mã giao dịch mô phỏng mới để tránh trùng.
+- **VNPay** — Đơn `DEMO49-ONLINE` đã giao và thanh toán 104.000 đ, có thể thử hoàn tiền trên trang Orders. Đơn `DEMO49-REFUND` giao thất bại sau khi lấy hàng và đã hoàn 60.000 đ vào ví khách.
+- **COD** — Đơn `DEMO49-COD` thu 104.000 đ, tài xế đã ứng 89.000 đ và giữ 15.000 đ tiền giao hàng. Đơn `DEMO49-COD-FAILED` đã trả lại 45.000 đ vào ví ứng, merchant vẫn giữ 38.250 đ.
+- **Thử lấy đơn** — `api_delivery` đủ ứng 89.000 đ cho `API-SMOKE-ASSIGNED-001`. `delivery_user` thiếu 136.000 đ để ứng 186.000 đ cho `ORD20260331002`. V49 chỉ gán tài xế nếu hai đơn mẫu này vẫn là COD chưa thu tiền, còn ở trạng thái `ASSIGNED`, chưa có tài xế và chưa thuộc chuyến ghép.
 
 ## Quick Token Retrieval
 

@@ -1,4 +1,9 @@
 spring:
+  flyway:
+    # Shared integration tests recreate users and orders. The demo ledger has restrictive FKs.
+    # DemoWalletMigrationTests runs the complete seed in its own database.
+    placeholders:
+      walletdemo: false
   cache:
     # Tests run without a Redis server; the no-op adapter keeps behaviour identical to pre-cache code.
     enabled: false
