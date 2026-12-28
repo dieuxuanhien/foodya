@@ -120,11 +120,11 @@ class AiRecommendationServiceRetrievalTests {
     }
 
     @Test
-    void retrieveAppliesProteinIntentToTheCandidateSet() {
+    void retrieveRanksRequestedProteinFirstWithoutExcludingOtherPho() {
         List<AiRetrievalCandidate> candidates = service.retrieve(
                 new AiRetrievalRequest("pho bo", null, null, null));
 
-        assertThat(ids(candidates)).containsExactly(phoBo.getId());
+        assertThat(ids(candidates)).containsExactly(phoBo.getId(), phoGa.getId());
     }
 
     @Test

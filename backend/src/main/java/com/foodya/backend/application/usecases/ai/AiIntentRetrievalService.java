@@ -128,6 +128,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
     private static final Pattern RATING_MIN_PATTERN = Pattern.compile("(?:rating|danh gia|danhgia|sao)\\s*(?:tu|>=|tren|toi thieu|min|tro len)?\\s*(\\d(?:[\\.,]\\d)?)");
     private static final Pattern RATING_MIN_SUFFIX_PATTERN = Pattern.compile("(\\d(?:[\\.,]\\d)?)\\s*(?:sao|star)\\s*(?:tro len|or more|\\+)");
     private static final Pattern PEOPLE_COUNT_PATTERN = Pattern.compile("(?:cho|for)\\s*(\\d{1,2})\\s*(?:nguoi|people|person)");
+    private static final Pattern SHORT_PEOPLE_COUNT = Pattern.compile("\\b(\\d{1,2})ng\\b");
     private static final BigDecimal CHEAP_PRICE_MAX = BigDecimal.valueOf(60000);
 
     private final MenuItemPort menuItemPort;
@@ -213,6 +214,11 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
             );
         }
 
+        // A standalone group size ("4ng") does not imply that the price is a group total.
+        if (peopleCount == null) {
+            Matcher shorthand = SHORT_PEOPLE_COUNT.matcher(rawIntentText);
+            if (shorthand.find()) peopleCount = Integer.parseInt(shorthand.group(1));
+        }
         BigDecimal minRestaurantRating = extractMinRating(rawIntentText);
 
         BigDecimal minPrice = budget == null ? null : budget.minPrice();

@@ -230,8 +230,9 @@ class AiIntentRetrievalServiceTest {
 
         org.mockito.ArgumentCaptor<AiCatalogSearchQuery> captor =
                 org.mockito.ArgumentCaptor.forClass(AiCatalogSearchQuery.class);
-        org.mockito.Mockito.verify(aiCatalogVectorPort).search(captor.capture());
-        assertThat(captor.getValue().excludedAllergens()).contains("peanut", "peanuts");
+        org.mockito.Mockito.verify(aiCatalogVectorPort, org.mockito.Mockito.atLeastOnce()).search(captor.capture());
+        assertThat(captor.getAllValues()).allSatisfy(query ->
+                assertThat(query.excludedAllergens()).contains("peanut", "peanuts"));
     }
 
     @Test
@@ -379,7 +380,7 @@ class AiIntentRetrievalServiceTest {
         when(aiEmbeddingPort.embedText(anyString(), org.mockito.ArgumentMatchers.eq(AiEmbeddingTaskType.QUERY)))
                 .thenReturn(List.of(1.0));
         when(aiCatalogVectorPort.search(org.mockito.ArgumentMatchers.any(AiCatalogSearchQuery.class)))
-                .thenReturn(List.of());
+                .thenReturn(List.of(new AiCatalogVectorHit(first.getId(), restaurant.getId(), "chunk", 0.9)));
         enableHybridSearch();
         when(systemParameterPort.findById("ai.retrieval.fusion_constant"))
                 .thenReturn(Optional.of(parameter("ai.retrieval.fusion_constant", "NUMBER", "1")));

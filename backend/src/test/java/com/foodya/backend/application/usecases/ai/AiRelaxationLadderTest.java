@@ -113,19 +113,26 @@ class AiRelaxationLadderTest {
     }
 
     @Test
-    void noMatchMessageNamesTheLastDroppedConstraintInVietnamese() {
+    void noMatchMessageNamesTheStatedBudgetInVietnamese() {
         String message = AiNoMatchMessage.forRequest(
                 "món dưới 30k",
-                new AiRelaxationTrace(List.of("radius", "rating", "budget"), true));
+                new AiRelaxationTrace(List.of("radius", "rating", "budget"), true, List.of("budget")));
 
         assertThat(message).contains("giá");
+    }
+
+    @Test
+    void unstatedBudgetIsNotBlamedEvenWhenTheLadderDroppedIt() {
+        String message = AiNoMatchMessage.forRequest("anything nearby",
+                new AiRelaxationTrace(List.of("budget"), true));
+        assertThat(message).doesNotContain("budget");
     }
 
     @Test
     void noMatchMessageUsesEnglishForAnEnglishPrompt() {
         String message = AiNoMatchMessage.forRequest(
                 "something cheap under 30k",
-                new AiRelaxationTrace(List.of("budget"), true));
+                new AiRelaxationTrace(List.of("budget"), true, List.of("budget")));
 
         assertThat(message).contains("budget");
     }
