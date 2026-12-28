@@ -29,8 +29,8 @@ import java.util.UUID;
  * <p>The model receives a real system instruction (separate from the user content) and a list
  * of candidate rows with explicit catalog identifiers. It returns only identifiers and short
  * reasons. Any identifier absent from the request's candidate set is dropped, duplicates are
- * removed, and if nothing survives — or the call fails, times out or is rate limited — the
- * deterministic scorer's list is returned with MSG-011. Names, prices, images and restaurant
+ * removed. An explicit empty answer is a refusal. Malformed choices and provider failures
+ * fall back to the filtered catalog. Names, prices, images and restaurant
  * details are never read from model text.
  *
  * <p>When an allergen constraint is active the system instruction also names the excluded
@@ -42,7 +42,6 @@ public class AiGenerationService implements AiGenerationPort {
 
     private static final Logger LOG = LoggerFactory.getLogger(AiGenerationService.class);
 
-    /** SRS MSG-011: the documented fallback message. */
     public static final String FALLBACK_MESSAGE = "Recommendation unavailable, fallback list returned.";
     public static final String NO_MATCH_MESSAGE =
             "No matching menu items were found within active restaurants and shipping distance.";
@@ -52,22 +51,37 @@ public class AiGenerationService implements AiGenerationPort {
 
     private final AiDraftPort aiDraftPort;
 
+    private final boolean generationEnabled;
+
     public AiGenerationService(AiDraftPort aiDraftPort) {
+        this(aiDraftPort, true);
+    }
+
+    public AiGenerationService(AiDraftPort aiDraftPort, boolean generationEnabled) {
         this.aiDraftPort = aiDraftPort;
+        this.generationEnabled = generationEnabled;
     }
 
     @Override
     public AiGenerationResult generate(AiGenerationRequest request) {
         List<AiRecommendationItemView> candidates = request.recommendations();
+        boolean vi = AiNoMatchMessage.looksVietnamese(request.prompt());
 
         if (request.intent() != null && request.intent().nearbyRestaurantQuery() && !candidates.isEmpty()) {
-            return deterministic(candidates, nearbySummary(candidates), false, 0, 0, 0L);
+            return deterministic(candidates, nearbySummary(candidates, vi), false, 0, 0, 0L);
         }
 
         if (candidates.isEmpty()) {
             // Never call the model with an empty candidate set: there is nothing it may
             // recommend, and a model answer would be pure invention.
-            return new AiGenerationResult(NO_MATCH_MESSAGE, List.of(), false, 0, 0, 0L);
+            return new AiGenerationResult(vi ? AiNoMatchMessage.forRequest(request.prompt(), null) : NO_MATCH_MESSAGE,
+                    List.of(), false, 0, 0, 0L);
+        }
+
+        if (!generationEnabled) {
+            String summary = vi ? "Mình tìm thấy các món sau trong thực đơn."
+                    : "Here are the matching menu items.";
+            return deterministic(candidates, summary, false, 0, 0, 0L);
         }
 
         AiDraftResult draft = null;
@@ -91,6 +105,12 @@ public class AiGenerationService implements AiGenerationPort {
         int promptTokens = draft == null ? 0 : draft.promptTokens();
         int completionTokens = draft == null ? 0 : draft.completionTokens();
 
+        // A well-formed abstention must survive validation. Missing/malformed payloads have no answer.
+        if (draft != null && draft.recommendations().isEmpty()
+                && draft.answer() != null && !draft.answer().isBlank()) {
+            return new AiGenerationResult(AiNoMatchMessage.forRequest(request.prompt(), null), List.of(),
+                    false, promptTokens, completionTokens, latencyMillis);
+        }
         List<AiRecommendationChoice> chosen = validate(draft, candidates);
         if (chosen.isEmpty()) {
             // Empty, malformed, or out-of-catalog model choices cannot be shown. Retrieval has
@@ -99,7 +119,9 @@ public class AiGenerationService implements AiGenerationPort {
                     draft != null,
                     draft == null ? 0 : draft.recommendations().size(),
                     candidates.size());
-            return deterministic(candidates, FALLBACK_MESSAGE, true,
+            String summary = vi ? "Mình tìm được các món sau trong thực đơn. Bạn có thể xem thông tin từng món bên dưới."
+                    : FALLBACK_MESSAGE;
+            return deterministic(candidates, summary, true,
                     promptTokens, completionTokens, latencyMillis);
         }
 
@@ -195,14 +217,20 @@ public class AiGenerationService implements AiGenerationPort {
         return new AiGenerationResult(summary, chosen, fallbackFired, promptTokens, completionTokens, latencyMillis);
     }
 
-    private String nearbySummary(List<AiRecommendationItemView> recommendations) {
+    private String nearbySummary(List<AiRecommendationItemView> recommendations, boolean vi) {
         String nearby = recommendations.stream()
-                .map(item -> item.restaurantName() + " (" + safeDecimal(item.distanceKm()) + " km)")
+                .map(item -> item.restaurantName() + (item.distanceKm() == null ? "" : " (" + safeDecimal(item.distanceKm()) + " km)"))
                 .distinct()
                 .limit(3)
                 .reduce((a, b) -> a + ", " + b)
                 .orElse("none");
-        return truncate("Nearby restaurants within delivery range: " + nearby, MAX_ANSWER_LENGTH);
+        if (recommendations.get(0).distanceKm() == null) {
+            return vi ? "Bạn hãy chia sẻ vị trí để mình kiểm tra khoảng cách. Một số quán đang mở gồm " + nearby
+                    : "Share your location to check distance. Open restaurants include " + nearby;
+        }
+        String prefix = vi ? "Các quán đang mở gần bạn, theo khoảng cách đường chim bay, gồm "
+                : "Nearby open restaurants by straight-line distance include ";
+        return truncate(prefix + nearby, MAX_ANSWER_LENGTH);
     }
 
     private static String normalizeWhitespace(String raw) {

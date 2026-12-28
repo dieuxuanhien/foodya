@@ -146,8 +146,9 @@ public class AppConfig {
 	public CartService cartService(
 			CartPort cartPort,
 			CartItemPort cartItemPort,
-			MenuItemPort menuItemPort) {
-		return new CartService(cartPort, cartItemPort, menuItemPort);
+			MenuItemPort menuItemPort,
+			RestaurantPort restaurantPort) {
+		return new CartService(cartPort, cartItemPort, menuItemPort, restaurantPort);
 	}
 
 	@Bean
@@ -286,8 +287,9 @@ public class AppConfig {
 	}
 
 	@Bean
-	public AiGenerationPort aiGenerationService(AiDraftPort aiDraftPort) {
-		return new AiGenerationService(aiDraftPort);
+	public AiGenerationPort aiGenerationService(AiDraftPort aiDraftPort,
+			@org.springframework.beans.factory.annotation.Value("${foodya.ai.generation-enabled:true}") boolean enabled) {
+		return new AiGenerationService(aiDraftPort, enabled);
 	}
 
 	@Bean

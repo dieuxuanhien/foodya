@@ -24,13 +24,13 @@ class EvalMetricsTest {
         EvalMetrics.VariantResult adversarial = variant(
                 "q3", "adversarial", List.of(), List.of("A"), false, 0, 10);
 
-        assertThat(hitSecond.recallAt10()).isEqualTo(1.0);
+        assertThat(hitSecond.recallAt10()).isEqualTo(0.5);
         assertThat(hitSecond.reciprocalRankAt10()).isEqualTo(0.5);
         assertThat(miss.recallAt10()).isEqualTo(0.0);
         assertThat(miss.reciprocalRankAt10()).isEqualTo(0.0);
 
         List<EvalMetrics.VariantResult> variants = List.of(hitSecond, miss, adversarial);
-        assertThat(EvalMetrics.meanRecallAt10(variants)).isCloseTo(0.5, within(1e-9));
+        assertThat(EvalMetrics.meanRecallAt10(variants)).isCloseTo(0.25, within(1e-9));
         assertThat(EvalMetrics.meanMrrAt10(variants)).isCloseTo(0.25, within(1e-9));
         assertThat(EvalMetrics.scoredVariantCount(variants)).isEqualTo(2);
     }

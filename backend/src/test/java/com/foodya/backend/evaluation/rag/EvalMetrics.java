@@ -40,9 +40,11 @@ final class EvalMetrics {
             returnedNames = returnedNames == null ? List.of() : List.copyOf(returnedNames);
         }
 
-        /** 1.0 when at least one expected item appears in the top 10, else 0.0. */
         double recallAt10() {
-            return hitRank() > 0 ? 1.0 : 0.0;
+            if (expectedNames.isEmpty()) return 0.0;
+            var expected = new java.util.HashSet<>(expectedNames);
+            long hits = returnedNames.stream().limit(10).distinct().filter(expected::contains).count();
+            return (double) hits / expected.size();
         }
 
         /** Reciprocal rank of the first expected item inside the top 10, else 0.0. */

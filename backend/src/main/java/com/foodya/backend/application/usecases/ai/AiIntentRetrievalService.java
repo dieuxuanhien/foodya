@@ -3,6 +3,7 @@ package com.foodya.backend.application.usecases.ai;
 import com.foodya.backend.application.dto.AiCatalogLexicalHit;
 import com.foodya.backend.application.dto.AiCatalogSearchQuery;
 import com.foodya.backend.application.dto.AiCatalogVectorHit;
+import com.foodya.backend.application.dto.AiPreviousTurn;
 import com.foodya.backend.application.dto.AiRecommendationItemView;
 import com.foodya.backend.application.dto.AiRelaxationTrace;
 import com.foodya.backend.application.dto.AiRetrievalCandidate;
@@ -51,7 +52,6 @@ import java.util.regex.Pattern;
  */
 public class AiIntentRetrievalService implements AiRetrievalPort {
 
-    private static final int TOP_K_RECOMMENDATIONS = 5;
     private static final Map<String, String> TEENCODE = Map.ofEntries(
             Map.entry("hok", "khong"),
             Map.entry("ko", "khong"),
@@ -68,8 +68,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
 
     private static final int RAG_TOP_K = 40;
     private static final int DEFAULT_MAX_SHIPPING_KM = 15;
-    private static final int DEFAULT_RRF_CONSTANT = 10;
-    static final String HYBRID_SEARCH_FLAG = "ai.retrieval.hybrid_search.enabled";
+    static final String HYBRID_SEARCH_FLAG = "ai.chat.hybrid_search.enabled";
     static final String FUSION_CONSTANT_KEY = "ai.retrieval.fusion_constant";
     private static final Pattern TOKEN_SPLITTER = Pattern.compile("[^\\p{L}\\p{Nd}]+");
 
@@ -79,7 +78,6 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
     private static final Set<String> WARM_HINTS = Set.of("nong", "am", "warm", "hot", "soup", "nuoc", "broth");
     private static final Set<String> COLD_HINTS = Set.of("cold", "iced", "lanh", "mat", "salad", "ice");
     private static final Set<String> VEGETARIAN_HINTS = Set.of("chay", "vegetarian", "vegan", "plantbased", "dauhu", "tofu");
-    private static final Set<String> NON_VEGETARIAN_HINTS = Set.of("man", "thit", "haisan", "meat", "seafood", "beef", "chicken", "pork");
     private static final Set<String> PROTEIN_HINTS = Set.of("bo", "beef", "ga", "chicken", "heo", "pork", "hai", "seafood", "tom", "shrimp", "ca", "fish", "tofu");
     /**
      * Negated dietary requests. Vietnamese negation is "không" + noun; the phrase is matched on
@@ -105,7 +103,9 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
     );
     /** Category to the Vietnamese/English tokens that identify it in an item's text. */
     private static final Map<String, Set<String>> PROTEIN_TOKENS_BY_CATEGORY = Map.ofEntries(
-            Map.entry("seafood", Set.of("hai", "seafood", "tom", "shrimp", "ca", "fish", "cua", "crab", "muc", "squid")),
+            Map.entry("seafood", Set.of("hai san", "do bien", "seafood", "tom", "shrimp", "ca", "fish",
+                    "cua", "crab", "muc", "squid", "ngheu", "ngao", "so", "oc", "hau", "hen", "bach tuoc",
+                    "clam", "oyster", "mussel", "shellfish", "octopus", "lobster", "prawn", "scallop")),
             Map.entry("fish", Set.of("ca", "fish")),
             Map.entry("shrimp", Set.of("tom", "shrimp")),
             Map.entry("crab", Set.of("cua", "crab")),
@@ -118,8 +118,12 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
     private static final Set<String> SNACK_HINTS = Set.of("anvat", "snack", "starter", "light");
     private static final Set<String> MAIN_MEAL_HINTS = Set.of("anchinh", "main", "meal", "com", "bun", "pho", "noodle", "rice");
     private static final Set<String> FAST_FOOD_HINTS = Set.of("fastfood", "fast", "burger", "pizza", "fries", "fried", "garan");
-    private static final Set<String> BUDGET_HINTS = Set.of("gia re", "re", "budget", "tiet kiem", "cheap");
-    private static final Set<String> TOTAL_BUDGET_HINTS = Set.of("tong", "ca nhom", "all in", "allin", "overall");
+    private static final Set<String> BUDGET_HINTS = Set.of("re", "cheap");
+    private static final Pattern PER_PERSON = Pattern.compile(
+            "\\b(?:moi (?:nguoi|phan|suat)|per person|each)\\s*(?:duoi|toi da|khoang|tam|la)?\\s*\\d|"
+                    + "\\d\\s*(?:k|nghin|ngan|vnd|dong|d|tr)?\\s*(?:moi nguoi|mot nguoi|per person|each|/\\s*nguoi)\\b");
+    private static final Pattern AMOUNT = Pattern.compile(
+            "\\b(\\d[\\d.,]*)\\s*(k|nghin|ngan|trieu|tr|m|vnd|dong|d)\\b(?!\\s*sach)");
     private static final Pattern PRICE_RANGE_PATTERN = Pattern.compile("(?:tu|from)\\s*(\\d[\\d\\.,]*)\\s*(k|nghin|tr|m|vnd)?\\s*(?:den|toi|to|-)\\s*(\\d[\\d\\.,]*)\\s*(k|nghin|tr|m|vnd)?");
     private static final Pattern PRICE_RANGE_GENERIC_PATTERN = Pattern.compile("(\\d[\\d\\.,]*)\\s*(k|nghin|tr|m|vnd)?\\s*(?:-|den|toi|to)\\s*(\\d[\\d\\.,]*)\\s*(k|nghin|tr|m|vnd)?");
     private static final Pattern PRICE_MAX_PATTERN = Pattern.compile("(?:duoi|toi da|max|khong qua|under|<=)\\s*(\\d[\\d\\.,]*)\\s*(k|nghin|tr|m|vnd)?");
@@ -127,8 +131,8 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
     private static final Pattern PRICE_APPROX_PATTERN = Pattern.compile("(?:tam|khoang|around|about)\\s*(\\d[\\d\\.,]*)\\s*(k|nghin|tr|m|vnd)?");
     private static final Pattern RATING_MIN_PATTERN = Pattern.compile("(?:rating|danh gia|danhgia|sao)\\s*(?:tu|>=|tren|toi thieu|min|tro len)?\\s*(\\d(?:[\\.,]\\d)?)");
     private static final Pattern RATING_MIN_SUFFIX_PATTERN = Pattern.compile("(\\d(?:[\\.,]\\d)?)\\s*(?:sao|star)\\s*(?:tro len|or more|\\+)");
-    private static final Pattern PEOPLE_COUNT_PATTERN = Pattern.compile("(?:cho|for)\\s*(\\d{1,2})\\s*(?:nguoi|people|person)");
-    private static final Pattern SHORT_PEOPLE_COUNT = Pattern.compile("\\b(\\d{1,2})ng\\b");
+    private static final Pattern PEOPLE_COUNT_PATTERN =
+            Pattern.compile("\\b([1-9]\\d?)\\s*(?:ng|nguoi|people|persons?)\\b");
     private static final BigDecimal CHEAP_PRICE_MAX = BigDecimal.valueOf(60000);
 
     private final MenuItemPort menuItemPort;
@@ -160,23 +164,23 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
 
     @Override
     public RecommendationIntent parseIntent(String prompt) {
-        List<String> tokens = tokenize(prompt);
         String rawIntentText = normalizeForIntent(prompt);
-        String normalizedPrompt = normalizeForSearch(prompt);
-        Set<String> tokenSet = tokens.stream().map(AiIntentRetrievalService::normalizeForSearch).collect(HashSet::new, Set::add, Set::addAll);
-
-        boolean nearby = containsAny(normalizedPrompt, NEARBY_HINTS) || containsAny(tokenSet, NEARBY_HINTS);
-        boolean notSpicy = containsAny(normalizedPrompt, NOT_SPICY_HINTS);
-        boolean spicy = !notSpicy && containsAny(normalizedPrompt, SPICY_HINTS);
+        String words = normalizeForLexical(prompt);
+        Set<String> tokenSet = new HashSet<>(List.of(words.split(" ")));
+        boolean nearby = containsAny(tokenSet, NEARBY_HINTS) || words.contains("quanh day");
+        boolean notSpicy = words.contains("khong cay") || words.contains("it cay") || words.contains("not spicy")
+                || tokenSet.contains("mild");
+        boolean spicy = !notSpicy && !words.contains("trai cay") && containsAny(tokenSet, SPICY_HINTS);
+        // Separate the weather description from the requested serving temperature.
+        String foodWords = words.replaceAll("\\b(?:troi|thoi tiet|nang) (?:se )?(?:lanh|nong|mat|am)\\b", "");
+        Set<String> foodTokens = new HashSet<>(List.of(foodWords.split(" ")));
         Boolean warmPreference = null;
-        if (containsAny(normalizedPrompt, WARM_HINTS)) {
-            warmPreference = true;
-        }
-        if (containsAny(normalizedPrompt, COLD_HINTS)) {
-            warmPreference = false;
-        }
-
-        boolean vegetarian = containsAny(normalizedPrompt, VEGETARIAN_HINTS);
+        if (containsAny(foodTokens, WARM_HINTS)) warmPreference = true;
+        if (containsAny(foodTokens, COLD_HINTS)) warmPreference = false;
+        if (words.contains("mon nong") || words.contains("do nong") || foodTokens.contains("sup")) warmPreference = true;
+        if (words.contains("mon lanh") || words.contains("do lanh")) warmPreference = false;
+        boolean vegetarian = containsAny(tokenSet, VEGETARIAN_HINTS) || words.contains("dau hu");
+        String normalizedPrompt = normalizeForSearch(prompt);
 
         Set<String> proteins = new HashSet<>();
         for (String token : tokenSet) {
@@ -190,6 +194,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         Set<String> excludedProteins = extractExcludedProteins(rawIntentText);
         if (!excludedProteins.isEmpty()) {
             proteins.removeIf(proteinTokensFor(excludedProteins)::contains);
+            if (excludedProteins.contains("seafood")) proteins.remove("hai");
         }
 
         MealTypePreference mealType = MealTypePreference.ANY;
@@ -202,23 +207,19 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         }
 
         PriceRange budget = extractPriceRange(rawIntentText);
-        if (budget == null && containsAny(rawIntentText, BUDGET_HINTS)) {
+        if (budget == null && (containsAny(tokenSet, BUDGET_HINTS) || words.contains("tiet kiem"))) {
             budget = new PriceRange(null, CHEAP_PRICE_MAX);
         }
 
         Integer peopleCount = extractPeopleCount(rawIntentText);
-        if (budget != null && peopleCount != null && peopleCount > 1 && !containsAny(rawIntentText, TOTAL_BUDGET_HINTS)) {
+        if (budget != null && peopleCount != null && peopleCount > 1 && !PER_PERSON.matcher(rawIntentText).find()) {
+            BigDecimal count = BigDecimal.valueOf(peopleCount);
             budget = new PriceRange(
-                    budget.minPrice() == null ? null : budget.minPrice().divide(BigDecimal.valueOf(peopleCount), 0, RoundingMode.HALF_UP),
-                    budget.maxPrice() == null ? null : budget.maxPrice().divide(BigDecimal.valueOf(peopleCount), 0, RoundingMode.HALF_UP)
+                    budget.minPrice() == null ? null : budget.minPrice().divide(count, 0, RoundingMode.CEILING),
+                    budget.maxPrice() == null ? null : budget.maxPrice().divide(count, 0, RoundingMode.FLOOR)
             );
         }
 
-        // A standalone group size ("4ng") does not imply that the price is a group total.
-        if (peopleCount == null) {
-            Matcher shorthand = SHORT_PEOPLE_COUNT.matcher(rawIntentText);
-            if (shorthand.find()) peopleCount = Integer.parseInt(shorthand.group(1));
-        }
         BigDecimal minRestaurantRating = extractMinRating(rawIntentText);
 
         BigDecimal minPrice = budget == null ? null : budget.minPrice();
@@ -242,11 +243,14 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
     public AiRetrievalResult retrieve(AiRetrievalQuery request) {
         String normalizedPrompt = request.prompt().trim();
         List<String> tokens = tokenize(normalizedPrompt);
-        RecommendationIntent intent = request.intent();
+        String words = normalizeForLexical(normalizedPrompt);
+        AiPreviousTurn previous = request.previous();
+        boolean followUp = previous != null && !previous.chosenIds().isEmpty() && FOLLOW_UP.matcher(words).find();
+        RecommendationIntent intent = followUp
+                ? inheritIntent(request.intent(), parseIntent(previous.prompt()), words)
+                : request.intent();
 
         Map<UUID, Restaurant> activeRestaurants = activeRestaurantsById();
-        Map<UUID, MenuItem> activeMenuItemsById = activeMenuItemsById(activeRestaurants.keySet());
-        WeatherContext weather = resolveWeatherContext(request.lat(), request.lng());
         BigDecimal maxShippingDistanceKm = maxShippingDistanceKm();
         boolean locationProvided = request.lat() != null && request.lng() != null;
         Map<UUID, BigDecimal> distanceByRestaurant = computeDistanceByRestaurant(
@@ -257,110 +261,67 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         );
         String loweredPrompt = normalizedPrompt.toLowerCase(Locale.ROOT);
 
-        // Empty-result relaxation ladder. Fixed order: radius, rating floor, budget ceiling.
-        // Cuisine carries no filter on the intent yet, so its slot is reserved. Allergens and
-        // availability are never relaxed — they are safety and orderability constraints, not
-        // preferences, and dropping them would either poison a customer or recommend a closed
-        // kitchen. Every step actually dropped is recorded for the response trace.
-        List<String> relaxedSteps = new ArrayList<>();
-        // What the customer actually asked for, kept separate from what the ladder later
-        // dropped: the no-match reply must never blame a budget that was never stated.
-        List<String> statedConstraints = statedConstraints(intent);
-        RecommendationIntent effectiveIntent = intent;
-        boolean applyRadius = true;
-        boolean applyRating = true;
-        boolean applyBudget = true;
-        List<ScoredMenuItem> ranked;
-
-        while (true) {
-            RecommendationIntent currentIntent = effectiveIntent;
-            Map<UUID, Double> vectorSimilarityByMenuItem = retrieveVectorSimilarity(
-                    normalizedPrompt,
-                    currentIntent,
-                    request.lat(),
-                    request.lng(),
-                    maxShippingDistanceKm,
-                    activeRestaurants,
-                    activeMenuItemsById,
-                    request.excludedAllergens(),
-                    applyRadius
-            );
-
-            // Hybrid search is opt-in: the flag defaults off so the evaluation harness can
-            // measure lexical + fusion against the vector-only baseline before it ships.
-            List<UUID> lexicalRankedIds = List.of();
-            Map<UUID, Double> fusionScore = Map.of();
-            if (hybridSearchEnabled()) {
-                List<UUID> lexicalIds = retrieveLexicalIds(
-                        normalizedPrompt,
-                        currentIntent,
-                        request.lat(),
-                        request.lng(),
-                        maxShippingDistanceKm,
-                        activeMenuItemsById,
-                        request.excludedAllergens());
-                lexicalRankedIds = lexicalIds;
-                if (!lexicalIds.isEmpty() || !vectorSimilarityByMenuItem.isEmpty()) {
-                    fusionScore = ReciprocalRankFusion.fuse(
-                            new ArrayList<>(vectorSimilarityByMenuItem.keySet()),
-                            lexicalIds,
-                            rrfConstant());
-                }
-            }
-            final Map<UUID, Double> fusionScoreByMenuItem = fusionScore;
-
-            List<MenuItem> candidateItems = resolveCandidateItems(
-                    tokens,
-                    normalizedPrompt,
-                    activeRestaurants,
-                    activeMenuItemsById,
-                    vectorSimilarityByMenuItem,
-                    lexicalRankedIds,
-                    distanceByRestaurant,
-                    // Dropping the radius rung must also stop the distance gate in the
-                    // candidate filter, otherwise the rung only widens the H3 clause while the
-                    // in-memory filter still rejects every distant restaurant.
-                    locationProvided && applyRadius,
-                    currentIntent,
-                    request.excludedAllergens()
-            );
-            ranked = candidateItems.stream()
-                    .map(item -> new ScoredMenuItem(item, score(item,
-                            tokens,
-                            loweredPrompt,
-                            activeRestaurants,
-                            distanceByRestaurant,
-                            vectorSimilarityByMenuItem,
-                            fusionScoreByMenuItem,
-                            currentIntent,
-                            weather.signal())))
-                    .sorted(Comparator.comparingInt(ScoredMenuItem::score).reversed()
-                            .thenComparing(scored -> scored.item().getName()))
-                    .limit(TOP_K_RECOMMENDATIONS)
-                    .toList();
-
-            if (!ranked.isEmpty()) {
-                break;
-            }
-            if (applyRadius) {
-                applyRadius = false;
-                relaxedSteps.add("radius");
-                continue;
-            }
-            if (applyRating) {
-                applyRating = false;
-                effectiveIntent = withoutRating(effectiveIntent);
-                relaxedSteps.add("rating");
-                continue;
-            }
-            if (applyBudget) {
-                applyBudget = false;
-                effectiveIntent = withoutBudget(effectiveIntent);
-                relaxedSteps.add("budget");
-                continue;
-            }
-            break;
+        // Never silently discard a requested price, rating or delivery constraint.
+        if (locationProvided && distanceByRestaurant.isEmpty()) {
+            return noMatch(maxShippingDistanceKm, List.of("radius"));
         }
+        DishRequest dish = DishRequest.parse(words);
+        DishRequest prior = followUp ? DishRequest.parse(normalizeForLexical(previous.prompt())) : null;
+        Map<UUID, MenuItem> activeMenuItemsById = activeMenuItemsById(activeRestaurants.keySet());
+        if (followUp) {
+            MenuItem first = activeMenuItemsById.get(previous.chosenIds().get(0));
+            if (words.contains("re hon") || words.contains("cheaper")) {
+                if (first == null) return noMatch(maxShippingDistanceKm, List.of());
+                activeMenuItemsById.values().removeIf(item -> item.getPrice().compareTo(first.getPrice()) >= 0);
+            }
+            if (words.contains("khac") || words.contains("another")) {
+                activeMenuItemsById.keySet().removeAll(previous.chosenIds());
+            } else if (words.contains("mon do") || words.contains("mon nay")) {
+                activeMenuItemsById.keySet().retainAll(List.of(previous.chosenIds().get(0)));
+            }
+        }
+        boolean free = words.contains("mon mien phi") || words.contains("do an mien phi")
+                || words.contains("free meal") || words.contains("free food");
+        boolean strictUpper = words.matches(".*\\b(?:duoi|under) \\d.*") && intent.maxPrice() != null;
+        activeMenuItemsById.values().removeIf(item ->
+                (free && item.getPrice().signum() != 0)
+                || (strictUpper && item.getPrice().compareTo(intent.maxPrice()) >= 0)
+                || (!dish.restaurant().isEmpty() && !normalizeForLexical(
+                        activeRestaurants.get(item.getRestaurantId()).getName()).contains(dish.restaurant()))
+                || (locationProvided && !distanceByRestaurant.containsKey(item.getRestaurantId()))
+                || !priceWithinIntent(item.getPrice(), intent)
+                || !restaurantMatchesRating(activeRestaurants.get(item.getRestaurantId()), intent)
+                || !dish.matchesCuisine(item, activeRestaurants.get(item.getRestaurantId()))
+                || !dish.matches(normalizeForLexical(item.getName()))
+                || (prior != null && dish.families().isEmpty() && !words.contains("them")
+                    && !prior.matches(normalizeForLexical(item.getName()))));
+        if (activeMenuItemsById.isEmpty()) {
+            return noMatch(maxShippingDistanceKm, dish.exact().isEmpty()
+                    ? statedConstraints(intent) : List.of("dish"));
+        }
+        WeatherContext weather = resolveWeatherContext(request.lat(), request.lng());
+        Map<UUID, Double> vectorSimilarityByMenuItem = retrieveVectorSimilarity(
+                normalizedPrompt, intent, request.lat(), request.lng(), maxShippingDistanceKm,
+                activeMenuItemsById, dish.cuisines(), request.excludedAllergens());
+        boolean hybrid = hybridSearchEnabled();
+        List<UUID> lexicalRankedIds = hybrid
+                ? retrieveLexicalIds(normalizedPrompt, intent, request.lat(), request.lng(),
+                        maxShippingDistanceKm, activeMenuItemsById, dish.cuisines(), request.excludedAllergens())
+                : List.of();
+        Map<UUID, Double> fusionScores = hybrid
+                ? ReciprocalRankFusion.fuse(new ArrayList<>(vectorSimilarityByMenuItem.keySet()),
+                        lexicalRankedIds, rrfConstant())
+                : Map.of();
+        List<ScoredMenuItem> ranked = resolveCandidateItems(
+                tokens, normalizedPrompt, activeMenuItemsById, vectorSimilarityByMenuItem,
+                lexicalRankedIds, intent, request.excludedAllergens()).stream()
+                .map(item -> new ScoredMenuItem(item, score(item, tokens, loweredPrompt, activeRestaurants,
+                        distanceByRestaurant, vectorSimilarityByMenuItem, fusionScores, intent, weather.signal())))
+                .sorted(Comparator.comparingInt(ScoredMenuItem::score).reversed()
+                        .thenComparing(scored -> scored.item().getName())
+                        .thenComparing(scored -> scored.item().getId()))
+                .limit(request.limit())
+                .toList();
 
         List<AiRecommendationItemView> recommendations = new ArrayList<>();
         List<AiRetrievalCandidate> candidates = new ArrayList<>();
@@ -377,7 +338,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                     item.getPrice(),
                     distanceKm,
                     restaurant.getAvgRating(),
-                    reason(item, loweredPrompt, distanceKm, restaurant.getAvgRating(), weather.signal(), effectiveIntent),
+                    reason(item, loweredPrompt, distanceKm, restaurant.getAvgRating(), weather.signal(), intent),
                     item.getMetadata() == null ? List.of() : item.getMetadata().getAllergens(),
                     item.getImageUrl()));
             candidates.add(new AiRetrievalCandidate(item.getId(), scored.score()));
@@ -389,7 +350,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                 weather.summary(),
                 weather.weatherH3IndexRes8(),
                 maxShippingDistanceKm,
-                new AiRelaxationTrace(relaxedSteps, ranked.isEmpty(), statedConstraints)
+                new AiRelaxationTrace(List.of(), ranked.isEmpty(), statedConstraints(intent))
         );
     }
 
@@ -401,63 +362,48 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         if (intent.minRestaurantRating() != null) {
             stated.add("rating");
         }
-        if (intent.nearbyRestaurantQuery()) {
-            stated.add("radius");
-        }
         if (intent.requireNotSpicy()
                 || intent.requireVegetarian()
-                || !intent.requiredProteins().isEmpty()
                 || !intent.excludedProteins().isEmpty()) {
             stated.add("dietary");
         }
         return stated;
     }
 
-    private static RecommendationIntent withoutRating(RecommendationIntent intent) {
-        return new RecommendationIntent(
-                intent.nearbyRestaurantQuery(),
-                intent.preferSpicy(),
-                intent.requireNotSpicy(),
-                intent.requireVegetarian(),
-                intent.requiredProteins(),
-                intent.excludedProteins(),
-                intent.requireWarm(),
-                intent.mealTypePreference(),
-                intent.minPrice(),
-                intent.maxPrice(),
-                null,
-                intent.peopleCount());
+    private static final Pattern FOLLOW_UP = Pattern.compile(
+            "\\b(?:re hon|khac|mon do|mon nay|cay hon|them mon|cheaper|another)\\b");
+
+    private static RecommendationIntent inheritIntent(RecommendationIntent current, RecommendationIntent previous,
+                                                       String words) {
+        Set<String> excluded = new HashSet<>(previous.excludedProteins());
+        excluded.addAll(current.excludedProteins());
+        // "Rẻ hơn" is relative to the previous choice, not the generic "cheap" price ceiling.
+        boolean cheaper = words.contains("re hon") || words.contains("cheaper");
+        BigDecimal maximum = current.maxPrice();
+        if (maximum == null || (cheaper && !words.matches(".*[0-9].*"))) maximum = previous.maxPrice();
+        return new RecommendationIntent(current.nearbyRestaurantQuery(), current.preferSpicy(),
+                current.requireNotSpicy() || previous.requireNotSpicy(),
+                current.requireVegetarian() || previous.requireVegetarian(),
+                current.requiredProteins().isEmpty() ? previous.requiredProteins() : current.requiredProteins(),
+                excluded, current.requireWarm(), current.mealTypePreference(),
+                current.minPrice() == null && !cheaper ? previous.minPrice() : current.minPrice(),
+                maximum, current.minRestaurantRating() == null ? previous.minRestaurantRating() : current.minRestaurantRating(),
+                current.peopleCount() == null ? previous.peopleCount() : current.peopleCount());
     }
 
-    private static RecommendationIntent withoutBudget(RecommendationIntent intent) {
-        return new RecommendationIntent(
-                intent.nearbyRestaurantQuery(),
-                intent.preferSpicy(),
-                intent.requireNotSpicy(),
-                intent.requireVegetarian(),
-                intent.requiredProteins(),
-                intent.excludedProteins(),
-                intent.requireWarm(),
-                intent.mealTypePreference(),
-                null,
-                null,
-                intent.minRestaurantRating(),
-                intent.peopleCount());
+    private static AiRetrievalResult noMatch(BigDecimal shippingLimit, List<String> constraints) {
+        return new AiRetrievalResult(List.of(), List.of(), "not available", null, shippingLimit,
+                new AiRelaxationTrace(List.of(), true, constraints));
     }
 
     private List<MenuItem> resolveCandidateItems(List<String> tokens,
                                                  String prompt,
-                                                 Map<UUID, Restaurant> activeRestaurants,
                                                  Map<UUID, MenuItem> activeMenuItemsById,
                                                  Map<UUID, Double> vectorSimilarityByMenuItem,
                                                  List<UUID> lexicalRankedIds,
-                                                 Map<UUID, BigDecimal> distanceByRestaurant,
-                                                 boolean locationProvided,
                                                  RecommendationIntent intent,
                                                  Set<String> excludedAllergens) {
         Map<UUID, MenuItem> dedup = new LinkedHashMap<>();
-        Collection<UUID> activeRestaurantIds = activeRestaurants.keySet();
-
         // Lexical hits must be able to introduce an item the vector top-K missed; otherwise an
         // exact dish name could still be absent from the fused candidate set.
         for (UUID lexicalId : lexicalRankedIds) {
@@ -502,69 +448,20 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
             }
         }
 
-        // No "whole catalog" fallback here: recommending arbitrary dishes for a turn that matched
-        // nothing is exactly the hallucination this pipeline exists to prevent. An empty set is
-        // the honest answer, and the relaxation ladder decides whether a preference can be
-        // dropped before the caller is told there is no match.
-
-        // When an allergen constraint is active the candidate universe is the whole safe
-        // catalog, not just items whose name matched the turn. Otherwise a name match that is
-        // then excluded for listing the allergen would suppress safe alternatives entirely.
-        if (!excludedAllergens.isEmpty()) {
-            for (MenuItem item : menuItemPort.findByActiveTrueAndAvailableTrueAndDeletedAtIsNull()) {
-                dedup.putIfAbsent(item.getId(), item);
-            }
+        // Generic requests (e.g. "under 50k") need not contain a dish name.
+        // All paths use the same already restricted snapshot, including fallback.
+        if (intent.hasHardConstraints() || !excludedAllergens.isEmpty() || intent.nearbyRestaurantQuery()) {
+            activeMenuItemsById.forEach(dedup::putIfAbsent);
         }
-
-        Set<String> excludedProteinTokens = proteinTokensFor(intent.excludedProteins());
-        List<MenuItem> scoped = dedup.values().stream()
+        Set<String> excluded = proteinTokensFor(intent.excludedProteins());
+        return dedup.values().stream()
                 .filter(MenuItem::isAvailable)
-                .filter(item -> activeRestaurantIds.contains(item.getRestaurantId()))
-                // Hard safety filter: unknown/empty allergen data is never safe. Applied to
-                // every candidate path so no fallback can reintroduce an unsafe item.
                 .filter(item -> !item.hasUnknownOrConflictingAllergens(excludedAllergens))
-                // Negated dietary request ("no seafood") is a hard exclusion, not a preference.
-                .filter(item -> excludedProteinTokens.isEmpty() || !hasAnyToken(item, excludedProteinTokens))
-                .toList();
-
-        List<MenuItem> strictMatched = scoped.stream()
+                .filter(item -> excluded.isEmpty() || !hasAnyToken(item, excluded))
                 .filter(item -> !intent.requireNotSpicy() || !isLikelySpicy(item))
                 .filter(item -> !intent.requireVegetarian() || isLikelyVegetarian(item))
-                // Protein is a ranking signal, not a gate. Requiring the literal word excluded
-                // "Phở Tái" from a "phở bò" search because the dish name never says "bò"; the
-                // +9 protein bonus in score() still puts an explicit match first.
                 .filter(item -> intent.requireWarm() == null || (intent.requireWarm() ? !isLikelyCold(item) : !isLikelyWarm(item)))
-                .filter(item -> priceWithinIntent(item.getPrice(), intent))
-                .filter(item -> restaurantMatchesRating(activeRestaurants.get(item.getRestaurantId()), intent))
-                .filter(item -> !locationProvided || distanceByRestaurant.containsKey(item.getRestaurantId()))
                 .toList();
-
-        if (!strictMatched.isEmpty()) {
-            return strictMatched;
-        }
-
-        if (intent.hasHardConstraints()) {
-            List<MenuItem> broadened = menuItemPort.findByActiveTrueAndAvailableTrueAndDeletedAtIsNull().stream()
-                    .filter(item -> activeRestaurantIds.contains(item.getRestaurantId()))
-                    .filter(item -> !item.hasUnknownOrConflictingAllergens(excludedAllergens))
-                    .filter(item -> excludedProteinTokens.isEmpty() || !hasAnyToken(item, excludedProteinTokens))
-                    .filter(item -> !locationProvided || distanceByRestaurant.containsKey(item.getRestaurantId()))
-                    .filter(item -> !intent.requireNotSpicy() || !isLikelySpicy(item))
-                    .filter(item -> !intent.requireVegetarian() || isLikelyVegetarian(item))
-                    // Protein stays a ranking signal here too; see strictMatched above.
-                    .filter(item -> intent.requireWarm() == null || (intent.requireWarm() ? !isLikelyCold(item) : !isLikelyWarm(item)))
-                    .filter(item -> priceWithinIntent(item.getPrice(), intent))
-                    .filter(item -> restaurantMatchesRating(activeRestaurants.get(item.getRestaurantId()), intent))
-                    .toList();
-            if (!broadened.isEmpty()) {
-                return broadened;
-            }
-        }
-
-        // Returning `scoped` here would hand back items that violate the very constraints the
-        // ladder has not relaxed yet (a budget ceiling, for instance) while reporting that
-        // nothing was relaxed. Empty is correct: the ladder will drop the next preference.
-        return List.of();
     }
 
     private int score(MenuItem item,
@@ -669,40 +566,41 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                           BigDecimal restaurantRating,
                           WeatherSignal weatherSignal,
                           RecommendationIntent intent) {
+        boolean vi = AiNoMatchMessage.looksVietnamese(loweredPrompt);
         List<String> reasons = new ArrayList<>();
         String loweredName = item.getName().toLowerCase(Locale.ROOT);
         if (normalizeForSearch(loweredName).contains(normalizeForSearch(loweredPrompt))) {
-            reasons.add("keyword match");
+            reasons.add(vi ? "trùng từ khóa" : "keyword match");
         }
         if (distanceKm != null) {
-            reasons.add("nearby " + distanceKm.setScale(2, RoundingMode.HALF_UP) + " km");
+            reasons.add((vi ? "cách bạn khoảng " : "nearby ") + distanceKm.setScale(2, RoundingMode.HALF_UP) + " km");
         }
         if ((weatherSignal == WeatherSignal.RAINY || weatherSignal == WeatherSignal.COLD) && isLikelyWarm(item)) {
-            reasons.add("fits cool or rainy weather");
+            reasons.add(vi ? "hợp với thời tiết mát hoặc mưa" : "fits cool or rainy weather");
         }
         if (weatherSignal == WeatherSignal.HOT && isLikelyCold(item)) {
-            reasons.add("fits hot weather");
+            reasons.add(vi ? "hợp ngày nóng" : "fits hot weather");
         }
         if (isLikelyVegetarian(item)) {
-            reasons.add("vegetarian friendly");
+            reasons.add(vi ? "món chay" : "vegetarian friendly");
         }
         if (priceWithinIntent(item.getPrice(), intent) && (intent.minPrice() != null || intent.maxPrice() != null)) {
-            reasons.add("fits your budget");
+            reasons.add(vi ? "trong ngân sách tiền món" : "fits your budget");
         }
         if (intent.minRestaurantRating() != null
                 && restaurantRating != null
                 && restaurantRating.compareTo(intent.minRestaurantRating()) >= 0) {
-            reasons.add("meets your rating threshold");
+            reasons.add(vi ? "đạt mức đánh giá yêu cầu" : "meets your rating threshold");
         }
         if (reasons.isEmpty()) {
-            reasons.add("relevant internal option");
+            reasons.add(vi ? "có trong thực đơn" : "relevant internal option");
         }
         return String.join(", ", reasons);
     }
 
     private Map<UUID, Restaurant> activeRestaurantsById() {
         return restaurantPort.findAll().stream()
-                .filter(restaurant -> restaurant.getStatus() == RestaurantStatus.ACTIVE)
+                .filter(restaurant -> restaurant.getStatus() == RestaurantStatus.ACTIVE && restaurant.isOpen())
                 .collect(LinkedHashMap::new, (map, restaurant) -> map.put(restaurant.getId(), restaurant), Map::putAll);
     }
 
@@ -721,10 +619,9 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                                                        BigDecimal lat,
                                                        BigDecimal lng,
                                                        BigDecimal maxShippingDistanceKm,
-                                                       Map<UUID, Restaurant> activeRestaurants,
                                                        Map<UUID, MenuItem> activeMenuItemsById,
-                                                       Set<String> excludedAllergens,
-                                                       boolean applyRadius) {
+                                                       Set<String> cuisines,
+                                                       Set<String> excludedAllergens) {
         if (!aiCatalogVectorPort.isReady()) {
             return Map.of();
         }
@@ -738,19 +635,14 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                 return Map.of();
             }
 
-            Set<String> h3Cells = applyRadius
-                    ? deliveryRadiusCells(lat, lng, maxShippingDistanceKm)
-                    : Set.of();
-            // Allergens are a hard safety constraint, never a ranking signal. They are applied
-            // in SQL (unknown/empty data is excluded too) and are never relaxed by the
-            // empty-result ladder — see AiRetrievalQuery.nonRelaxableConstraints().
+            Set<String> h3Cells = deliveryRadiusCells(lat, lng, maxShippingDistanceKm);
             AiCatalogSearchQuery query = AiCatalogSearchQuery.active(
                     queryEmbedding,
                     RAG_TOP_K,
                     h3Cells,
                     intent.maxPrice(),
                     intent.minRestaurantRating(),
-                    Set.of(),
+                    cuisines,
                     excludedAllergens);
 
             Map<UUID, Double> similarityByMenu = new LinkedHashMap<>();
@@ -789,13 +681,14 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
 
         Map<UUID, BigDecimal> distances = new LinkedHashMap<>();
         for (Restaurant restaurant : activeRestaurants.values()) {
+            if (restaurant.getLatitude() == null || restaurant.getLongitude() == null) continue;
             BigDecimal km = geoPort.haversineKm(
                     lat.doubleValue(),
                     lng.doubleValue(),
                     restaurant.getLatitude().doubleValue(),
                     restaurant.getLongitude().doubleValue()
             );
-            if (km.compareTo(maxShippingDistanceKm) <= 0) {
+            if (km != null && km.compareTo(restaurant.deliveryLimitKm(maxShippingDistanceKm)) <= 0) {
                 distances.put(restaurant.getId(), km);
             }
         }
@@ -864,7 +757,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
     }
 
     private boolean hybridSearchEnabled() {
-        return systemParameterPort.findById("ai.chat.hybrid_search.enabled")
+        return systemParameterPort.findById(HYBRID_SEARCH_FLAG)
                 .map(SystemParameter::getValue)
                 .map(Boolean::parseBoolean)
                 .orElse(false);
@@ -889,6 +782,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                                           BigDecimal lng,
                                           BigDecimal maxShippingDistanceKm,
                                           Map<UUID, MenuItem> activeMenuItemsById,
+                                          Set<String> cuisines,
                                           Set<String> excludedAllergens) {
         if (!aiCatalogLexicalPort.isReady()) {
             return List.of();
@@ -901,7 +795,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                     h3Cells,
                     intent.maxPrice(),
                     intent.minRestaurantRating(),
-                    Set.of(),
+                    cuisines,
                     excludedAllergens);
             return aiCatalogLexicalPort.search(VietnameseSynonyms.expand(normalizeForLexical(prompt)), query).stream()
                     .filter(hit -> activeMenuItemsById.containsKey(hit.menuItemId()))
@@ -1002,6 +896,10 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
             }
         }
 
+        Matcher amount = AMOUNT.matcher(rawIntentText);
+        if (amount.find()) {
+            return new PriceRange(null, parseMoney(amount.group(1), amount.group(2)));
+        }
         return null;
     }
 
@@ -1074,7 +972,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         if (unit.contains("tr") || unit.equals("m")) {
             return base.multiply(BigDecimal.valueOf(1_000_000));
         }
-        if (unit.contains("k") || unit.contains("nghin")) {
+        if (unit.contains("k") || unit.contains("nghin") || unit.equals("ngan")) {
             return base.multiply(BigDecimal.valueOf(1_000));
         }
         if (base.compareTo(BigDecimal.valueOf(1_000)) < 0) {
@@ -1103,26 +1001,24 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
     }
 
     private static boolean isLikelySpicy(MenuItem item) {
-        String blob = normalizeForSearch(item.getName() + " " + safe(item.getDescription()));
-        return containsAny(blob, SPICY_HINTS);
+        Integer level = item.getMetadata() == null ? null : item.getMetadata().getSpicyLevel();
+        return (level != null && level > 0) || hasAnyToken(item, SPICY_HINTS);
     }
 
     private static boolean isLikelyVegetarian(MenuItem item) {
-        String blob = normalizeForSearch(item.getName() + " " + safe(item.getDescription()));
-        if (containsAny(blob, VEGETARIAN_HINTS)) {
+        if (item.getMetadata() != null && item.getMetadata().getDietaryTags().stream()
+                .anyMatch(tag -> tag.equalsIgnoreCase("vegan") || tag.equalsIgnoreCase("vegetarian"))) {
             return true;
         }
-        return !containsAny(blob, NON_VEGETARIAN_HINTS);
+        return hasAnyToken(item, Set.of("chay", "vegan", "vegetarian", "plant based"));
     }
 
     private static boolean isLikelyWarm(MenuItem item) {
-        String blob = normalizeForSearch(item.getName() + " " + safe(item.getDescription()));
-        return containsAny(blob, WARM_HINTS);
+        return hasAnyToken(item, WARM_HINTS) || hasAnyToken(item, Set.of("pho", "bun bo", "ramen", "sup"));
     }
 
     private static boolean isLikelyCold(MenuItem item) {
-        String blob = normalizeForSearch(item.getName() + " " + safe(item.getDescription()));
-        return containsAny(blob, COLD_HINTS);
+        return hasAnyToken(item, COLD_HINTS) || hasAnyToken(item, Set.of("che", "kem", "sinh to", "nuoc ep"));
     }
 
     private static Set<String> extractExcludedProteins(String normalizedText) {
@@ -1151,7 +1047,8 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
     private static boolean hasAnyToken(MenuItem item, Set<String> requiredTokens) {
         // Whole-word matching: "bo" (beef) must not match "bowl", and "ga" must not match
         // "garlic". Substring matching admitted unrelated dishes and blocked the exact one.
-        String blob = " " + normalizeForLexical(item.getName() + " " + safe(item.getDescription())) + " ";
+        String ingredients = item.getMetadata() == null ? "" : String.join(" ", item.getMetadata().getIngredients());
+        String blob = " " + normalizeForLexical(item.getName() + " " + safe(item.getDescription()) + " " + ingredients) + " ";
         for (String token : requiredTokens) {
             String normalized = normalizeForLexical(token);
             if (!normalized.isEmpty() && blob.contains(" " + normalized + " ")) {
@@ -1222,10 +1119,10 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         if (text == null) {
             return "";
         }
-        String lowered = text.toLowerCase(Locale.ROOT);
+        String lowered = text.toLowerCase(Locale.ROOT).replace('đ', 'd');
         String normalized = Normalizer.normalize(lowered, Normalizer.Form.NFD)
                 .replaceAll("\\p{M}+", "");
-        return normalized.replaceAll("[^\\p{L}\\p{Nd}\\s\\.,-]+", " ")
+        return normalized.replaceAll("[^\\p{L}\\p{Nd}\\s\\.,/<>=-]+", " ")
                 .replaceAll("\\s+", " ")
                 .trim();
     }

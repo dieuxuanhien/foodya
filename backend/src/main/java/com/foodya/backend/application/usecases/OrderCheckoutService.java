@@ -185,6 +185,10 @@ public class OrderCheckoutService implements OrderCheckoutUseCase {
         Restaurant restaurant = orderCheckoutPort.findActiveRestaurantById(restaurantId)
                 .orElseThrow(() -> new NotFoundException("restaurant not found"));
 
+        if (!restaurant.isOpen()) {
+            throw new ValidationException("restaurant is closed", Map.of("restaurantId", "must be open"));
+        }
+
         int currencyMinorUnit = intParam("currency.minor_unit", 0);
         RoundingMode roundingMode = roundingModeParam("currency.rounding_mode", "HALF_UP");
 
@@ -224,9 +228,9 @@ public class OrderCheckoutService implements OrderCheckoutUseCase {
         );
 
         BigDecimal maxDeliveryKm = decimalParam("shipping.max_delivery_km", BigDecimal.valueOf(15));
-        if (routeDistanceKm.compareTo(maxDeliveryKm) > 0) {
-            throw new ValidationException("delivery distance exceeds platform limit",
-                    Map.of("distanceKm", "must be <= shipping.max_delivery_km"));
+        if (routeDistanceKm.compareTo(restaurant.deliveryLimitKm(maxDeliveryKm)) > 0) {
+            throw new ValidationException("delivery distance exceeds delivery limit",
+                    Map.of("distanceKm", "must be within restaurant and platform limits"));
         }
 
         DeliveryFeeBreakdown feeBreakdown = calculateDeliveryFee(routeDistanceKm, restaurant);

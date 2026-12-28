@@ -38,8 +38,8 @@ public class GoogleAiStudioClient {
          * writes nothing.
          */
         private static final int EMBEDDING_DIMENSIONS = 768;
-    // Allow slower grounded generation requests to complete while keeping provider calls bounded.
-    private static final long GENERATION_TIMEOUT_SECONDS = 30;
+    // Leave time for retrieval and persistence within the mobile client timeout.
+    private static final long GENERATION_TIMEOUT_SECONDS = 10;
     private static final long GENERATION_CONNECT_TIMEOUT_MILLIS = 1_000;
     private static final double GENERATION_TEMPERATURE = 0.2;
     private static final int GENERATION_MAX_OUTPUT_TOKENS = 512;
@@ -53,6 +53,7 @@ public class GoogleAiStudioClient {
 
     private final RestClient restClient;
     private final RestClient generationRestClient;
+    private final RestClient queryRestClient;
     private final ApiSecretsProvider apiSecretsProvider;
         private final ObjectMapper objectMapper;
     private final AiProviderCircuitBreaker circuitBreaker;
@@ -87,10 +88,16 @@ public class GoogleAiStudioClient {
         this.generationModel = generationModel == null || generationModel.isBlank()
                 ? DEFAULT_GENERATION_MODEL
                 : generationModel;
-        this.restClient = RestClient.builder().baseUrl(GEMINI_ENDPOINT).build();
+
         HttpClient httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(GENERATION_CONNECT_TIMEOUT_MILLIS))
                 .build();
+        JdkClientHttpRequestFactory embeddingRequestFactory = new JdkClientHttpRequestFactory(httpClient);
+        embeddingRequestFactory.setReadTimeout(Duration.ofSeconds(EMBED_BATCH_TIMEOUT_SECONDS));
+        this.restClient = RestClient.builder().requestFactory(embeddingRequestFactory).baseUrl(GEMINI_ENDPOINT).build();
+        JdkClientHttpRequestFactory queryRequestFactory = new JdkClientHttpRequestFactory(httpClient);
+        queryRequestFactory.setReadTimeout(Duration.ofSeconds(3));
+        this.queryRestClient = RestClient.builder().requestFactory(queryRequestFactory).baseUrl(GEMINI_ENDPOINT).build();
         JdkClientHttpRequestFactory generationRequestFactory = new JdkClientHttpRequestFactory(httpClient);
         generationRequestFactory.setReadTimeout(Duration.ofSeconds(GENERATION_TIMEOUT_SECONDS));
         this.generationRestClient = RestClient.builder()
@@ -198,9 +205,11 @@ public class GoogleAiStudioClient {
                 Map<String, Object> payload = buildEmbeddingPayload(text, taskType);
 
                 String raw = null;
-                for (int attempt = 1; attempt <= EMBED_MAX_ATTEMPTS; attempt++) {
+                // A rate-limited interactive query can fall back to catalog search immediately.
+                int attempts = taskType == AiEmbeddingTaskType.QUERY ? 1 : EMBED_MAX_ATTEMPTS;
+                for (int attempt = 1; attempt <= attempts; attempt++) {
                         try {
-                                raw = restClient.post()
+                                raw = (taskType == AiEmbeddingTaskType.QUERY ? queryRestClient : restClient).post()
                                                 .uri(uriBuilder -> uriBuilder
                                                                 .path("/v1beta/models/" + EMBEDDING_MODEL + ":embedContent")
                                                                 .queryParam("key", apiKey)
@@ -210,7 +219,7 @@ public class GoogleAiStudioClient {
                                                 .body(String.class);
                                 break;
                         } catch (HttpClientErrorException.TooManyRequests ex) {
-                                if (attempt == EMBED_MAX_ATTEMPTS) {
+                                if (attempt == attempts) {
                                         LOG.warn("Embedding rate limited after {} attempts", attempt);
                                         return List.of();
                                 }

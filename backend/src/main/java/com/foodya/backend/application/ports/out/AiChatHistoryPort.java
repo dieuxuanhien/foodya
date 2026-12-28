@@ -12,5 +12,7 @@ public interface AiChatHistoryPort {
 
     List<AiChatHistoryData> findByUserIdOrderByCreatedAtDesc(UUID userId);
 
+    List<AiChatHistoryData> findTop3ByUserIdOrderByCreatedAtDesc(UUID userId);
+
     long deleteByCreatedAtBefore(OffsetDateTime cutoff);
 }

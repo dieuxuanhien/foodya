@@ -68,6 +68,11 @@ public interface MenuItemRepository extends JpaRepository<MenuItemPersistenceMod
                     """)
     List<MenuItemPersistenceModel> findPublicMenuItemsByTaxonomyCodes(@Param("taxonomyCodes") Collection<String> taxonomyCodes);
 
+    @Query("""
+            select distinct m from MenuItemPersistenceModel m
+            left join fetch m.taxonomyCodes
+            where m.active = true and m.available = true and m.deletedAt is null
+            """)
     List<MenuItemPersistenceModel> findByActiveTrueAndAvailableTrueAndDeletedAtIsNull();
 
     List<MenuItemPersistenceModel> findByRestaurantIdInAndActiveTrueAndDeletedAtIsNullAndNameContainingIgnoreCase(Collection<UUID> restaurantIds,

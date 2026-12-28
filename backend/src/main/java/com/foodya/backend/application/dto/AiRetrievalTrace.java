@@ -7,7 +7,7 @@ import java.util.stream.Collectors;
 /**
  * Per-answer retrieval trace. It records which candidates retrieval produced (with their
  * deterministic scores), which identifiers were actually returned, whether the deterministic
- * fallback fired, token usage and generation latency. Only identifiers and numbers are
+ * fallback fired, token usage, pre-save processing time and generation latency. Only identifiers and numbers are
  * serialised, so no user or model text reaches the persisted trace.
  */
 public record AiRetrievalTrace(
@@ -18,6 +18,7 @@ public record AiRetrievalTrace(
         int promptTokens,
         int completionTokens,
         long latencyMillis,
+        long generationMillis,
         List<String> relaxedConstraints
 ) {
 
@@ -40,6 +41,7 @@ public record AiRetrievalTrace(
                 + ",\"prompt_tokens\":" + promptTokens
                 + ",\"completion_tokens\":" + completionTokens
                 + ",\"latency_ms\":" + latencyMillis
+                + ",\"generation_ms\":" + generationMillis
                 + ",\"relaxed_constraints\":" + relaxedConstraints.stream()
                         .map(step -> "\"" + step + "\"")
                         .collect(Collectors.joining(",", "[", "]"))

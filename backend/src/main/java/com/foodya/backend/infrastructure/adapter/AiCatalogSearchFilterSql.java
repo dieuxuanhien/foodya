@@ -34,6 +34,7 @@ final class AiCatalogSearchFilterSql {
             sql.append(" AND mi.is_active = TRUE")
                     .append(" AND mi.is_available = TRUE")
                     .append(" AND mi.deleted_at IS NULL")
+                    .append(" AND r.is_open = TRUE")
                     .append(" AND r.status = 'ACTIVE'");
         }
         if (query.approvedOnly()) {
@@ -58,7 +59,8 @@ final class AiCatalogSearchFilterSql {
         }
 
         if (!query.cuisineTypes().isEmpty()) {
-            sql.append(" AND (lower(").append(metadataJson).append(" ->> 'cuisine_type') IN (");
+            sql.append(" AND (lower(coalesce(").append(metadataJson).append(" ->> 'cuisineType', ")
+                    .append(metadataJson).append(" ->> 'cuisine_type')) IN (");
             appendPlaceholders(sql, query.cuisineTypes().size());
             sql.append(") OR lower(r.cuisine_type) IN (");
             appendPlaceholders(sql, query.cuisineTypes().size());

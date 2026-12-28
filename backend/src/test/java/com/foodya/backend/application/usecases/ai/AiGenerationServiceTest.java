@@ -167,6 +167,28 @@ class AiGenerationServiceTest {
     }
 
     @Test
+    void validAbstentionDoesNotTurnIntoFiveUnwantedDishes() {
+        when(aiDraftPort.generateRecommendationDraft(any(AiDraftRequest.class)))
+                .thenReturn(new AiDraftResult(List.of(), "No match", 12, 3));
+
+        AiGenerationResult result = service.generate(request(intent(false), List.of(phoBo, phoGa)));
+
+        assertThat(result.fallbackFired()).isFalse();
+        assertThat(result.chosen()).isEmpty();
+        assertThat(result.promptTokens()).isEqualTo(12);
+    }
+
+    @Test
+    void offlineRehearsalKeepsCatalogResultsWithoutUsingFlash() {
+        AiGenerationResult result = new AiGenerationService(aiDraftPort, false)
+                .generate(request(intent(false), List.of(phoBo)));
+
+        assertThat(result.chosen()).extracting(c -> c.menuItemId()).containsExactly(phoBo.menuItemId());
+        assertThat(result.promptTokens()).isZero();
+        verifyNoInteractions(aiDraftPort);
+    }
+
+    @Test
     void blankModelReasonFallsBackToTheDeterministicReason() {
         when(aiDraftPort.generateRecommendationDraft(any(AiDraftRequest.class)))
                 .thenReturn(new AiDraftResult(
@@ -211,7 +233,7 @@ class AiGenerationServiceTest {
         AiGenerationResult result = service.generate(request(intent(true), List.of(phoBo)));
 
         assertThat(result.summary()).isEqualTo(
-                "Nearby restaurants within delivery range: Quán Phở Sài Gòn (2.00 km)");
+                "Nearby open restaurants by straight-line distance include Quán Phở Sài Gòn (2.00 km)");
         assertThat(result.fallbackFired()).isFalse();
         verifyNoInteractions(aiDraftPort);
     }

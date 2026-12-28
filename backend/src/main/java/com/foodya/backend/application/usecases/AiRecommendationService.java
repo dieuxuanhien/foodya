@@ -5,6 +5,7 @@ import com.foodya.backend.application.dto.AiChatHistoryView;
 import com.foodya.backend.application.dto.AiChatResponseView;
 import com.foodya.backend.application.dto.AiGenerationRequest;
 import com.foodya.backend.application.dto.AiGenerationResult;
+import com.foodya.backend.application.dto.AiPreviousTurn;
 import com.foodya.backend.application.dto.AiRecommendationChoice;
 import com.foodya.backend.application.dto.AiRecommendationItemView;
 import com.foodya.backend.application.dto.AiRetrievalCandidate;
@@ -64,15 +65,19 @@ public class AiRecommendationService implements AiRecommendationUseCase, AiRetri
 
     @Override
     public AiChatResponseView createChat(UUID customerUserId, CreateAiChatRequest request) {
+        long started = System.nanoTime();
         userAccountPort.findById(customerUserId)
                 .orElseThrow(() -> new NotFoundException("user not found"));
         String normalizedPrompt = request.prompt().trim();
-        Set<String> excludedAllergens = resolveExcludedAllergens(customerUserId, normalizedPrompt);
-        String conversationContext = recentConversationContext(customerUserId);
+        List<AiChatHistoryData> recent = aiChatHistoryPort.findTop3ByUserIdOrderByCreatedAtDesc(customerUserId);
+        Set<String> excludedAllergens = resolveExcludedAllergens(recent, normalizedPrompt);
+        String conversationContext = recentConversationContext(recent);
+        AiPreviousTurn previous = recent.isEmpty() ? null
+                : new AiPreviousTurn(recent.get(0).getPrompt(), recent.get(0).getChosenIds());
         RecommendationIntent intent = aiRetrievalPort.parseIntent(normalizedPrompt);
         AiRetrievalResult result = aiRetrievalPort.retrieve(
                 new AiRetrievalQuery(normalizedPrompt, conversationContext, intent,
-                        request.lat(), request.lng(), excludedAllergens));
+                        request.lat(), request.lng(), excludedAllergens, 5, previous));
 
         UUID requestId = UUID.randomUUID();
         long generationStarted = System.nanoTime();
@@ -124,6 +129,7 @@ public class AiRecommendationService implements AiRecommendationUseCase, AiRetri
                 generation.fallbackFired(),
                 generation.promptTokens(),
                 generation.completionTokens(),
+                (System.nanoTime() - started) / 1_000_000L,
                 generationLatencyMillis,
                 result.relaxation() == null ? List.of() : result.relaxation().steps()).toJson());
         AiChatHistoryData saved = aiChatHistoryPort.save(history);
@@ -158,7 +164,7 @@ public class AiRecommendationService implements AiRecommendationUseCase, AiRetri
         excludedAllergens.addAll(AllergenConstraint.detect(request.conversationContext()));
         AiRetrievalResult result = aiRetrievalPort.retrieve(
                 new AiRetrievalQuery(prompt, request.conversationContext(), intent,
-                        request.lat(), request.lng(), excludedAllergens));
+                        request.lat(), request.lng(), excludedAllergens, 10, request.previous()));
         return result.candidates();
     }
 
@@ -191,27 +197,16 @@ public class AiRecommendationService implements AiRecommendationUseCase, AiRetri
      * of this chat session, merged with any allergy stated now. Once stated, an allergy is
      * never dropped for the remainder of the session.
      */
-    private Set<String> resolveExcludedAllergens(UUID customerUserId, String prompt) {
-        Set<String> constraints = new LinkedHashSet<>(persistedAllergenConstraints(customerUserId));
-        constraints.addAll(AllergenConstraint.detect(prompt));
-        return Set.copyOf(constraints);
-    }
-
-    private Set<String> persistedAllergenConstraints(UUID customerUserId) {
-        List<AiChatHistoryData> recent =
-                aiChatHistoryPort.findByUserIdOrderByCreatedAtDesc(customerUserId);
-        if (recent == null || recent.isEmpty()) {
-            return Set.of();
+    private Set<String> resolveExcludedAllergens(List<AiChatHistoryData> recent, String prompt) {
+        Set<String> constraints = new LinkedHashSet<>();
+        if (!recent.isEmpty() && recent.get(0).getExcludedAllergens() != null) {
+            constraints.addAll(recent.get(0).getExcludedAllergens());
         }
-        Set<String> persisted = recent.get(0).getExcludedAllergens();
-        return persisted == null ? Set.of() : persisted;
+        constraints.addAll(AllergenConstraint.detect(prompt));
+        return constraints;
     }
 
-    private String recentConversationContext(UUID customerUserId) {
-        List<AiChatHistoryData> recent = aiChatHistoryPort.findByUserIdOrderByCreatedAtDesc(customerUserId)
-                .stream()
-                .limit(3)
-                .toList();
+    private String recentConversationContext(List<AiChatHistoryData> recent) {
         if (recent.isEmpty()) {
             return "none";
         }

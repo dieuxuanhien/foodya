@@ -18,11 +18,19 @@ public record AiRetrievalQuery(
         RecommendationIntent intent,
         BigDecimal lat,
         BigDecimal lng,
-        Set<String> excludedAllergens
+        Set<String> excludedAllergens,
+        int limit,
+        AiPreviousTurn previous
 ) {
 
     public AiRetrievalQuery {
         excludedAllergens = lowercased(excludedAllergens);
+        if (limit < 1 || limit > 10) throw new IllegalArgumentException("Invalid retrieval limit");
+    }
+
+    public AiRetrievalQuery(String prompt, String conversationContext, RecommendationIntent intent,
+                            BigDecimal lat, BigDecimal lng, Set<String> excludedAllergens) {
+        this(prompt, conversationContext, intent, lat, lng, excludedAllergens, 5, null);
     }
 
     /**
@@ -37,11 +45,7 @@ public record AiRetrievalQuery(
         this(prompt, conversationContext, intent, lat, lng, Set.of());
     }
 
-    /**
-     * The constraints an empty-result relaxation ladder must never drop. Allergens are the only
-     * such constraint today; exposing them here means a future ladder has to opt in explicitly
-     * to violating safety rather than losing them through a generic reset.
-     */
+    /** Declared allergens remain a mandatory constraint across turns. */
     public Set<String> nonRelaxableConstraints() {
         return excludedAllergens;
     }

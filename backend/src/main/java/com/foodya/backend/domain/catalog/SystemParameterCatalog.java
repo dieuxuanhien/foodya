@@ -28,6 +28,7 @@ public final class SystemParameterCatalog {
         rules.put("pricing.surge.multiplier", ParameterRule.number("1.20", true, new NumberConstraint(BigDecimal.ONE, null)));
         rules.put("pricing.surge.max_multiplier", ParameterRule.number("1.50", true, new NumberConstraint(BigDecimal.ONE, null)));
 
+        rules.put("ai.chat.hybrid_search.enabled", ParameterRule.bool("false", true));
         rules.put("shipping.max_delivery_km", ParameterRule.number("15.0", true, new NumberConstraint(BigDecimal.ZERO, null, true)));
 
         rules.put("search.nearby.max_radius_km", ParameterRule.number("10.0", true, new NumberConstraint(BigDecimal.ZERO, null, true)));

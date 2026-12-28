@@ -60,7 +60,21 @@ class VietnameseIntentExpansionTest {
         RecommendationIntent intent = service.parseIntent("4ng duoi 200k");
 
         assertThat(intent.peopleCount()).isEqualTo(4);
-        assertThat(intent.maxPrice()).isEqualByComparingTo(new BigDecimal("200000"));
+        assertThat(intent.maxPrice()).isEqualByComparingTo(new BigDecimal("50000"));
+    }
+
+    @Test
+    void groupBudgetIsSharedOnlyWhenItIsNotPerPerson() {
+        RecommendationIntent group = service.parseIntent(
+                "Cả nhóm 4 người, tổng ngân sách 200k, mỗi người một phần. Gợi ý món Việt không cay.");
+        assertThat(group.nearbyRestaurantQuery()).isFalse();
+        assertThat(group.peopleCount()).isEqualTo(4);
+        assertThat(group.maxPrice()).isEqualByComparingTo("50000");
+        assertThat(group.requireNotSpicy()).isTrue();
+        assertThat(service.parseIntent("3 người tổng 200k").maxPrice()).isEqualByComparingTo("66666");
+        assertThat(service.parseIntent("Tổng dưới 200k cho 4 người").maxPrice()).isEqualByComparingTo("50000");
+        assertThat(service.parseIntent("4 người mỗi người 200k").maxPrice()).isEqualByComparingTo("200000");
+        assertThat(service.parseIntent("4ng 200k/người").maxPrice()).isEqualByComparingTo("200000");
     }
 
     @Test

@@ -25,9 +25,12 @@ public final class AiNoMatchMessage {
                     : "I could not find a matching dish in the current catalog.";
         }
         return switch (constraint) {
+            case "dish" -> vietnamese
+                    ? "Mình chưa tìm thấy đúng món bạn yêu cầu ở các quán đang mở trong phạm vi tìm kiếm."
+                    : "I couldn't find that dish at an open restaurant in the search area.";
             case "budget" -> vietnamese
-                    ? "Không có món nào trong khoảng giá bạn đặt, kể cả sau khi mình đã mở rộng phạm vi."
-                    : "Nothing matches your budget, even after widening the search.";
+                    ? "Mình chưa tìm thấy món phù hợp trong khoảng giá bạn đặt. Bạn muốn thử mức giá khác không?"
+                    : "Nothing matched within your budget. Would you like to try a different price range?";
             case "rating" -> vietnamese
                     ? "Không có món nào đạt mức đánh giá bạn yêu cầu trong phạm vi giao hàng."
                     : "No dish meets your rating requirement within the delivery radius.";
@@ -54,7 +57,7 @@ public final class AiNoMatchMessage {
             return null;
         }
         List<String> stated = relaxation.statedConstraints();
-        for (String candidate : List.of("dietary", "budget", "rating", "radius")) {
+        for (String candidate : List.of("dish", "budget", "rating", "dietary", "radius")) {
             if (stated.contains(candidate)) {
                 return candidate;
             }
@@ -62,13 +65,14 @@ public final class AiNoMatchMessage {
         return null;
     }
 
-    private static boolean looksVietnamese(String prompt) {
+    static boolean looksVietnamese(String prompt) {
         if (prompt == null || prompt.isBlank()) {
             return false;
         }
         boolean nonAscii = prompt.chars().anyMatch(ch -> ch > 127);
         String lowered = prompt.toLowerCase();
         boolean commonWord = lowered.contains("khong")
+                || lowered.contains("gan day")
                 || lowered.contains("mon")
                 || lowered.contains("quan")
                 || lowered.contains("duoi")

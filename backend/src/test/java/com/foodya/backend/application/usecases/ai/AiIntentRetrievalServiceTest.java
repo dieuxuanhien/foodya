@@ -397,6 +397,68 @@ class AiIntentRetrievalServiceTest {
                 .containsExactly("Com Tam");
     }
 
+    @Test
+    void deliveryLimitUsesBothTheShopAndPlatformEvenWhenNoOtherShopMatches() {
+        Restaurant shop = activeRestaurant("Limited", "10.77", "106.70");
+        shop.setMaxDeliveryKm(new BigDecimal("4.5"));
+        givenActiveCatalog(shop, availableItem(shop, "Phở Bò", "60000"));
+        when(geoPort.haversineKm(anyDouble(), anyDouble(), anyDouble(), anyDouble()))
+                .thenReturn(new BigDecimal("5"), new BigDecimal("1200"));
+        String prompt = "Quán phở giao được tới đây";
+        AiRetrievalQuery q = new AiRetrievalQuery(prompt, "none", service.parseIntent(prompt),
+                new BigDecimal("10.78"), new BigDecimal("106.70"));
+        assertThat(service.retrieve(q).recommendations()).isEmpty();
+        shop.setMaxDeliveryKm(new BigDecimal("2000"));
+        assertThat(service.retrieve(q).recommendations()).isEmpty();
+        org.mockito.Mockito.verifyNoInteractions(aiEmbeddingPort);
+    }
+
+    @Test
+    void phoIsNotCheeseAndAClosedShopIsNeverEligible() {
+        Restaurant open = activeRestaurant("Open", "10.77", "106.70");
+        Restaurant closed = activeRestaurant("Closed", "10.77", "106.70");
+        closed.setOpen(false);
+        givenActiveCatalog(open, closed, availableItem(open, "Phở Bò Tái", "60000"),
+                availableItem(closed, "Phở Bò Tái", "50000"),
+                availableItem(open, "Burger Bò Phô Mai", "45000"));
+        String prompt = "pho bo tai duoi 75k gan day";
+        AiRetrievalResult result = service.retrieve(new AiRetrievalQuery(prompt, "none",
+                service.parseIntent(prompt), null, null));
+        assertThat(result.recommendations()).extracting(AiRecommendationItemView::restaurantId)
+                .containsExactly(open.getId());
+        org.mockito.Mockito.verify(menuItemPort).findByActiveTrueAndAvailableTrueAndDeletedAtIsNull();
+    }
+
+    @Test
+    void excludesShellfishEvenWhenOnlyTheIngredientsNameIt() {
+        Restaurant shop = activeRestaurant("Quán", "10.77", "106.70");
+        MenuItemMetadata ingredients = metadata("unknown");
+        ingredients.setIngredients(List.of("nghêu"));
+        givenActiveCatalog(shop, availableItem(shop, "Nghêu Hấp Sả", "30000"),
+                availableItem(shop, "Cháo", "30000", ingredients), availableItem(shop, "Đậu Hũ", "30000"));
+        String prompt = "Đồ ăn không hải sản";
+        AiRetrievalResult result = service.retrieve(new AiRetrievalQuery(prompt, "none",
+                service.parseIntent(prompt), null, null));
+        assertThat(result.recommendations()).extracting(AiRecommendationItemView::menuItemName)
+                .containsExactly("Đậu Hũ");
+    }
+
+    @Test
+    void aVietnameseMealForFourMustNotBeReplacedByDrinksDessertOrItalianFood() {
+        Restaurant local = activeRestaurant("Local", "10.77", "106.70");
+        Restaurant italian = activeRestaurant("Other", "10.77", "106.70");
+        italian.setCuisineType("Italian");
+        givenActiveCatalog(local, italian, availableItem(local, "Fresh Juice", "24000"),
+                availableItem(local, "Chè Ba Màu", "35000"),
+                availableItem(italian, "Bruschetta Cà Chua", "25000"),
+                availableItem(local, "Cơm trưa", "50000"),
+                availableItem(local, "Bún bò", "55000"));
+
+        String prompt = "Cả nhóm 4 người, tổng ngân sách 200k, mỗi người một phần. Gợi ý món Việt không cay.";
+        assertThat(service.retrieve(new AiRetrievalQuery(prompt, "none", service.parseIntent(prompt), null, null))
+                .recommendations()).extracting(AiRecommendationItemView::menuItemName).containsExactly("Cơm trưa");
+    }
+
     private void enableHybridSearch() {
         when(aiCatalogLexicalPort.isReady()).thenReturn(true);
         when(systemParameterPort.findById("ai.chat.hybrid_search.enabled"))

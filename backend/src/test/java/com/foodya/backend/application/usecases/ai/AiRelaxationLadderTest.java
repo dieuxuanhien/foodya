@@ -24,12 +24,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/**
- * The empty-result relaxation ladder. These tests are written to be run manually:
- * the ladder must drop radius, then rating, then budget, in that order; it must never drop
- * allergens or availability; and an exhausted ladder must report itself as exhausted so the
- * caller does not invoke the model on an empty candidate set.
- */
+/** Empty results retain customer constraints and never trigger generation. */
 class AiRelaxationLadderTest {
 
     private MenuItemPort menuItemPort;
@@ -69,7 +64,7 @@ class AiRelaxationLadderTest {
     }
 
     @Test
-    void exhaustedLadderReportsEveryDroppedConstraintInFixedOrder() {
+    void emptyAreaNeverDropsDeliveryRatingOrBudget() {
         RecommendationIntent intent = new RecommendationIntent(
                 false, false, false, false, Set.of(), Set.of(), null, null,
                 null, new BigDecimal("30000"), new BigDecimal("4.5"), null);
@@ -80,14 +75,12 @@ class AiRelaxationLadderTest {
 
         assertThat(result.recommendations()).isEmpty();
         assertThat(result.relaxation().exhausted()).isTrue();
-        assertThat(result.relaxation().steps()).containsExactly("radius", "rating", "budget");
+        assertThat(result.relaxation().steps()).isEmpty();
+        assertThat(result.relaxation().statedConstraints()).containsExactly("radius");
     }
 
     @Test
-    void strictEmptyResultIsNotReportedAsExhaustedWhenNothingWasRelaxed() {
-        // No hard constraints: the ladder still runs but drops nothing meaningful, so the
-        // trace records the steps it actually took. This pins that an empty catalog with no
-        // constraints still ends exhausted rather than claiming a match.
+    void emptyCatalogIsExhaustedWithoutRelaxingAnyConstraint() {
         RecommendationIntent intent = new RecommendationIntent(
                 false, false, false, false, Set.of(), Set.of(), null, null,
                 null, null, null, null);

@@ -115,6 +115,32 @@ class CustomerOrderCheckoutIntegrationTests {
     }
 
     @Test
+    void checkoutRejectsClosedShopsAndRoutesBeyondTheShopLimit() throws Exception {
+        String token = customerAccessToken("checkout-limit", "limit@example.com", "+84907000009");
+        Restaurant shop = seedRestaurant("Limited", new BigDecimal("10.777"), new BigDecimal("106.7"));
+        MenuCategory category = seedCategory(shop, "Main", 1);
+        seedActiveCart(extractUserIdFromToken(token), shop,
+                seedMenuItem(shop, category, "Pho", new BigDecimal("50000")), 1,
+                seedMenuItem(shop, category, "Tea", new BigDecimal("10000")), 1);
+        given(routeDistancePort.routeDistanceKm(anyDouble(), anyDouble(), anyDouble(), anyDouble()))
+                .willReturn(new BigDecimal("5.1"), BigDecimal.ZERO);
+        for (boolean open : java.util.List.of(true, false)) {
+            shop.setOpen(open);
+            restaurantRepository.save(restaurantMapper.toPersistence(shop));
+            mockMvc.perform(post("/api/v1/customer/orders")
+                            .header("Authorization", "Bearer " + token)
+                            .header("Idempotency-Key", "limit-test-" + open)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"deliveryAddress":"A","deliveryLatitude":10.777,"deliveryLongitude":106.7}
+                                    """))
+                    .andExpect(status().isUnprocessableEntity())
+                    .andExpect(jsonPath("$.message").value(open
+                            ? "delivery distance exceeds delivery limit" : "restaurant is closed"));
+        }
+    }
+
+    @Test
     void createOrderAndRespectIdempotencyKey() throws Exception {
         String customerToken = customerAccessToken("checkout-customer", "checkout@example.com", "+84907000001");
         UUID customerUserId = extractUserIdFromToken(customerToken);

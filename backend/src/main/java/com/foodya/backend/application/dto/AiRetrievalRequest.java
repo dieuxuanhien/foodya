@@ -10,6 +10,10 @@ public record AiRetrievalRequest(
         String prompt,
         BigDecimal lat,
         BigDecimal lng,
-        String conversationContext
+        String conversationContext,
+        AiPreviousTurn previous
 ) {
+    public AiRetrievalRequest(String prompt, BigDecimal lat, BigDecimal lng, String conversationContext) {
+        this(prompt, lat, lng, conversationContext, null);
+    }
 }

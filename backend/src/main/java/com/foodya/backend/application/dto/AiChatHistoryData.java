@@ -2,6 +2,7 @@ package com.foodya.backend.application.dto;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
@@ -17,6 +18,15 @@ public class AiChatHistoryData {
     private String retrievalTraceJson;
     private Set<String> excludedAllergens = Set.of();
     private OffsetDateTime createdAt;
+    private List<UUID> chosenIds = List.of();
+
+    public List<UUID> getChosenIds() {
+        return chosenIds;
+    }
+
+    public void setChosenIds(List<UUID> chosenIds) {
+        this.chosenIds = List.copyOf(chosenIds);
+    }
 
     public Set<String> getExcludedAllergens() {
         return excludedAllergens;

@@ -2,6 +2,7 @@ package com.foodya.backend.evaluation.rag;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.foodya.backend.application.constants.IntegrationKeyCatalog;
+import com.foodya.backend.application.dto.AiPreviousTurn;
 import com.foodya.backend.application.dto.AiRetrievalCandidate;
 import com.foodya.backend.application.dto.AiRetrievalRequest;
 import com.foodya.backend.application.ports.in.AiRetrievalUseCase;
@@ -159,6 +160,15 @@ class RagEvaluationHarnessTests {
             assertThat(configuration.variants())
                     .as("every query must run in both diacritic variants for %s", configuration.name())
                     .hasSize(goldenSet.variantCount());
+            assertThat(EvalMetrics.forbiddenViolations(configuration.variants(),
+                    EvalReportWriter.forbiddenByQueryId(goldenSet)))
+                    .as("forbidden items in %s", configuration.name()).isZero();
+            assertThat(configuration.variants()).allSatisfy(variant ->
+                    assertThat(variant.returnedNames()).hasSizeLessThanOrEqualTo(10));
+            if (Boolean.getBoolean("foodya.eval.enforceRanking")) {
+                assertThat(EvalMetrics.meanRecallAt10(configuration.variants())).isGreaterThanOrEqualTo(0.80);
+                assertThat(EvalMetrics.meanMrrAt10(configuration.variants())).isGreaterThanOrEqualTo(0.70);
+            }
         }
     }
 
@@ -181,10 +191,23 @@ class RagEvaluationHarnessTests {
         return new EvalReportWriter.ConfigurationResult(name, variants);
     }
 
+    // The fixtures encode the prior response as comma-separated catalog names. Production
+    // reads the equivalent IDs from the signed-in customer's persisted retrieval trace.
+    private AiPreviousTurn previousTurn(String context) {
+        if (context == null || !context.startsWith("Q: ") || !context.contains(" | A: ")) return null;
+        int split = context.indexOf(" | A: ");
+        List<UUID> ids = new ArrayList<>();
+        for (String name : context.substring(split + 6).split(", ")) {
+            factsById.values().stream().filter(item -> item.name().equals(name))
+                    .map(EvalIntent.ItemFacts::id).findFirst().ifPresent(ids::add);
+        }
+        return new AiPreviousTurn(context.substring(3, split), ids);
+    }
+
     private EvalMetrics.VariantResult runVariant(GoldenSet.GoldenQuery query, String variant, String prompt) {
         long started = System.nanoTime();
         List<AiRetrievalCandidate> candidates = retrievalUseCase.retrieve(
-                new AiRetrievalRequest(prompt, null, null, query.conversationContext()));
+                new AiRetrievalRequest(prompt, null, null, query.conversationContext(), previousTurn(query.conversationContext())));
         long latencyMillis = (System.nanoTime() - started) / 1_000_000L;
 
         List<String> returnedNames = new ArrayList<>(candidates.size());

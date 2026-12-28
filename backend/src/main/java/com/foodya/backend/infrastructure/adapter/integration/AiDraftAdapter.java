@@ -105,12 +105,13 @@ public class AiDraftAdapter implements AiDraftPort {
             JsonNode payload = objectMapper.readTree(text);
             List<AiRecommendationDraft> recommendations = new ArrayList<>();
             JsonNode nodes = payload.path("recommendations");
-            if (nodes.isArray()) {
-                for (JsonNode node : nodes) {
-                    recommendations.add(new AiRecommendationDraft(
-                            node.path("menu_item_id").asText(null),
-                            node.path("reason").asText(null)));
-                }
+            if (!nodes.isArray()) {
+                return AiDraftResult.empty(promptTokens, completionTokens);
+            }
+            for (JsonNode node : nodes) {
+                recommendations.add(new AiRecommendationDraft(
+                        node.path("menu_item_id").asText(null),
+                        node.path("reason").asText(null)));
             }
             String answer = payload.path("answer").isTextual() ? payload.path("answer").asText() : null;
             return new AiDraftResult(recommendations, answer, promptTokens, completionTokens);

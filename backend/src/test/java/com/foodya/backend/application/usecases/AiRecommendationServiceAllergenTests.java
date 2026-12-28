@@ -59,7 +59,7 @@ class AiRecommendationServiceAllergenTests {
         customerId = UUID.randomUUID();
         when(userAccountPort.findById(customerId)).thenReturn(Optional.of(user()));
         when(aiRetrievalPort.parseIntent(anyString())).thenReturn(intent());
-        when(aiChatHistoryPort.findByUserIdOrderByCreatedAtDesc(customerId)).thenReturn(List.of());
+        when(aiChatHistoryPort.findTop3ByUserIdOrderByCreatedAtDesc(customerId)).thenReturn(List.of());
         when(aiRetrievalPort.retrieve(any())).thenReturn(retrievalResult());
         when(aiGenerationPort.generate(any())).thenReturn(
                 new AiGenerationResult("Some recommendations.", List.of(), false, 0, 0, 0L));
@@ -83,7 +83,7 @@ class AiRecommendationServiceAllergenTests {
         previous.setPrompt("toi di ung dau phong");
         previous.setResponseSummary("ok " + DISCLAIMER_VI);
         previous.setExcludedAllergens(Set.of("peanut","peanuts","shrimp"));
-        when(aiChatHistoryPort.findByUserIdOrderByCreatedAtDesc(customerId))
+        when(aiChatHistoryPort.findTop3ByUserIdOrderByCreatedAtDesc(customerId))
                 .thenReturn(List.of(previous));
 
         service.createChat(customerId, new CreateAiChatRequest("pho bo", null, null));
@@ -101,7 +101,7 @@ class AiRecommendationServiceAllergenTests {
         previous.setPrompt("di ung dau phong");
         previous.setResponseSummary("ok");
         previous.setExcludedAllergens(Set.of("peanut"));
-        when(aiChatHistoryPort.findByUserIdOrderByCreatedAtDesc(customerId))
+        when(aiChatHistoryPort.findTop3ByUserIdOrderByCreatedAtDesc(customerId))
                 .thenReturn(List.of(previous));
 
         service.createChat(customerId, new CreateAiChatRequest("di ung hai san", null, null));
@@ -144,7 +144,7 @@ class AiRecommendationServiceAllergenTests {
         previous.setPrompt("di ung dau phong");
         previous.setResponseSummary("ok");
         previous.setExcludedAllergens(Set.of("peanut"));
-        when(aiChatHistoryPort.findByUserIdOrderByCreatedAtDesc(customerId))
+        when(aiChatHistoryPort.findTop3ByUserIdOrderByCreatedAtDesc(customerId))
                 .thenReturn(List.of(previous));
 
         AiChatResponseView response = service.createChat(

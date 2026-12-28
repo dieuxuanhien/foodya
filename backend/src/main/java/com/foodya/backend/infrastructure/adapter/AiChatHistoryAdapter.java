@@ -1,5 +1,8 @@
 package com.foodya.backend.infrastructure.adapter;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.foodya.backend.application.dto.AiChatHistoryData;
 import com.foodya.backend.application.ports.out.AiChatHistoryPort;
 import com.foodya.backend.domain.entities.AiChatHistory;
@@ -9,6 +12,7 @@ import com.foodya.backend.infrastructure.repository.AiChatHistoryRepository;
 import org.springframework.stereotype.Component;
 
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -19,7 +23,10 @@ public class AiChatHistoryAdapter implements AiChatHistoryPort {
     private final AiChatHistoryRepository repository;
     private final AiChatHistoryMapper mapper;
 
-    public AiChatHistoryAdapter(AiChatHistoryRepository repository, AiChatHistoryMapper mapper) {
+    private final ObjectMapper json;
+
+    public AiChatHistoryAdapter(AiChatHistoryRepository repository, AiChatHistoryMapper mapper, ObjectMapper json) {
+        this.json = json;
         this.repository = repository;
         this.mapper = mapper;
     }
@@ -37,6 +44,35 @@ public class AiChatHistoryAdapter implements AiChatHistoryPort {
                 .map(mapper::toDomain)
                 .map(this::toData)
                 .toList();
+    }
+
+    @Override
+    public List<AiChatHistoryData> findTop3ByUserIdOrderByCreatedAtDesc(UUID userId) {
+        List<AiChatHistoryData> recent = repository.findTop3ByUserIdOrderByCreatedAtDesc(userId).stream()
+                .map(mapper::toDomain)
+                .map(this::toData)
+                .toList();
+        if (!recent.isEmpty()) {
+            AiChatHistoryData last = recent.get(0);
+            last.setChosenIds(chosenIds(last.getRetrievalTraceJson()));
+        }
+        return recent;
+    }
+
+    private List<UUID> chosenIds(String trace) {
+        if (trace == null || trace.isBlank()) return List.of();
+        try {
+            JsonNode root = json.readTree(trace);
+            if (root == null || !root.path("chosen_ids").isArray()) return List.of();
+            List<UUID> ids = new ArrayList<>();
+            for (JsonNode id : root.path("chosen_ids")) {
+                ids.add(UUID.fromString(id.asText()));
+            }
+            return ids;
+        } catch (JsonProcessingException | IllegalArgumentException malformedTrace) {
+            // Old chats without a usable trace are still valid history.
+            return List.of();
+        }
     }
 
     @Override

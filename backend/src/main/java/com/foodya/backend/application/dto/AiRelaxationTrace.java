@@ -2,13 +2,7 @@ package com.foodya.backend.application.dto;
 
 import java.util.List;
 
-/**
- * How the empty-result relaxation ladder behaved for one retrieval. {@code steps} names the
- * constraints that were dropped, in the order they were dropped; an empty list means the
- * strict query matched. {@code exhausted} means every relaxable constraint was dropped and
- * the result is still empty — the caller must not invoke the model and must answer with the
- * deterministic no-match response.
- */
+/** Records any relaxation and the requested constraints. Exhausted means no valid match. */
 public record AiRelaxationTrace(
         List<String> steps,
         boolean exhausted,

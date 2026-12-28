@@ -25,6 +25,8 @@ import com.foodya.backend.infrastructure.mapper.MenuItemMapper;
 import com.foodya.backend.infrastructure.mapper.RestaurantMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import com.foodya.backend.application.ports.out.AiDraftPort;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -46,6 +48,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 class CustomerAiChatIntegrationTests {
+
+    @MockitoBean
+    private AiDraftPort aiDraftPort;
 
     @Autowired
     private MockMvc mockMvc;
@@ -135,6 +140,67 @@ class CustomerAiChatIntegrationTests {
     }
 
     @Test
+    void impossibleRequestsReturnNoMatchesWithoutSpendingGenerationQuota() throws Exception {
+        UserAccount customer = seedUser("ai-customer-strict", UserRole.CUSTOMER);
+        UserAccount merchant = seedUser("ai-merchant-strict", UserRole.MERCHANT);
+        Restaurant shop = seedRestaurant(merchant, "Local");
+        MenuCategory category = seedCategory(shop, "Main", 1);
+        seedMenuItem(shop, category, "Phở Bò Tái", new BigDecimal("65000"), true);
+        seedMenuItem(shop, category, "Pizza Margherita", new BigDecimal("75000"), true);
+        String token = tokenService.issueAccessToken(customer, UUID.randomUUID().toString());
+        for (String request : java.util.List.of(
+                """
+                {"prompt":"Chỉ tìm phở dưới 10.000 đồng. Nếu không có thì nói không có."}
+                """,
+                """
+                {"prompt":"Cả nhóm 4 người, tổng ngân sách 200k, mỗi người một phần. Gợi ý món Việt không cay."}
+                """,
+                """
+                {"prompt":"Tôi cần quán phở giao được tới chỗ tôi ở Hà Nội.","lat":21.0285,"lng":105.8542}
+                """,
+                """
+                {"prompt":"Mình muốn gọi bánh pizza kỳ lân phủ vàng sao Hỏa, chỉ tìm đúng món này."}
+                """)) {
+            mockMvc.perform(post("/api/v1/customer/ai/chats")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON).content(request))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.responseSummary").isNotEmpty())
+                    .andExpect(jsonPath("$.data.recommendations").isEmpty());
+        }
+        org.mockito.Mockito.verifyNoInteractions(aiDraftPort);
+    }
+
+    @Test
+    void cheaperFollowUpUsesTheFirstReturnedMenuIdAndInheritsDishFamily() throws Exception {
+        UserAccount customer = seedUser("ai-customer-follow", UserRole.CUSTOMER);
+        UserAccount merchant = seedUser("ai-merchant-follow", UserRole.MERCHANT);
+        Restaurant shop = seedRestaurant(merchant, "Nearby");
+        MenuCategory category = seedCategory(shop, "Main", 1);
+        seedMenuItem(shop, category, "Phở Bò Tái", new BigDecimal("85000"), true);
+        seedMenuItem(shop, category, "Phở Gà", new BigDecimal("70000"), true);
+        seedMenuItem(shop, category, "Burger", new BigDecimal("35000"), true);
+        String token = tokenService.issueAccessToken(customer, UUID.randomUUID().toString());
+        mockMvc.perform(post("/api/v1/customer/ai/chats")
+                        .header("Authorization", "Bearer " + token).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"prompt":"Phở bò tái gần đây dưới 100k","lat":10.77,"lng":106.70}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.recommendations[0].menuItemName").value("Phở Bò Tái"));
+
+        mockMvc.perform(post("/api/v1/customer/ai/chats")
+                        .header("Authorization", "Bearer " + token).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"prompt":"Có gì rẻ hơn gần đây?","lat":10.77,"lng":106.70}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.recommendations.length()").value(1))
+                .andExpect(jsonPath("$.data.recommendations[0].menuItemName").value("Phở Gà"));
+        org.mockito.Mockito.verifyNoInteractions(aiDraftPort);
+    }
+
+    @Test
     void historyReturnsNewestFirst() throws Exception {
         UserAccount customer = seedUser("ai-customer-2", UserRole.CUSTOMER);
         UserAccount merchant = seedUser("ai-merchant-2", UserRole.MERCHANT);
@@ -200,7 +266,7 @@ class CustomerAiChatIntegrationTests {
                         """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.responseSummary")
-                    .value(Objects.requireNonNull(org.hamcrest.Matchers.containsString("Nearby"))))
+                    .value(Objects.requireNonNull(org.hamcrest.Matchers.containsString("gần bạn"))))
                 .andExpect(jsonPath("$.data.recommendations[*].restaurantName")
                     .value(Objects.requireNonNull(org.hamcrest.Matchers.not(org.hamcrest.Matchers.hasItem("Far Noodles")))));
             }

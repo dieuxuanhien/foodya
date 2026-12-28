@@ -8,6 +8,8 @@ import com.foodya.backend.application.ports.in.CartUseCase;
 import com.foodya.backend.application.ports.out.CartItemPort;
 import com.foodya.backend.application.ports.out.CartPort;
 import com.foodya.backend.application.ports.out.MenuItemPort;
+import com.foodya.backend.application.ports.out.RestaurantPort;
+import com.foodya.backend.domain.value_objects.RestaurantStatus;
 import com.foodya.backend.domain.value_objects.CartStatus;
 import com.foodya.backend.domain.entities.Cart;
 import com.foodya.backend.domain.entities.CartItem;
@@ -22,10 +24,13 @@ public class CartService implements CartUseCase {
     private final CartPort cartPort;
     private final CartItemPort cartItemPort;
     private final MenuItemPort menuItemPort;
+    private final RestaurantPort restaurantPort;
 
     public CartService(CartPort cartPort,
                        CartItemPort cartItemPort,
-                       MenuItemPort menuItemPort) {
+                       MenuItemPort menuItemPort,
+                       RestaurantPort restaurantPort) {
+        this.restaurantPort = restaurantPort;
         this.cartPort = cartPort;
         this.cartItemPort = cartItemPort;
         this.menuItemPort = menuItemPort;
@@ -46,6 +51,7 @@ public class CartService implements CartUseCase {
         MenuItem menuItem = menuItemPort.findById(menuItemId)
                 .orElseThrow(() -> new NotFoundException("menu item not found"));
         assertMenuItemOrderable(menuItem);
+        assertRestaurantOpen(menuItem.getRestaurantId());
 
         Cart cart = cartPort.findByCustomerUserIdAndStatus(customerUserId, CartStatus.ACTIVE)
                 .orElseGet(() -> createActiveCart(customerUserId, menuItem.getRestaurantId()));
@@ -75,6 +81,9 @@ public class CartService implements CartUseCase {
         CartItem line = cartItemPort.findByCartIdAndMenuItemId(cart.getId(), menuItemId)
                 .orElseThrow(() -> new NotFoundException("cart item not found"));
 
+        if (quantity > line.getQuantity()) {
+            assertRestaurantOpen(cart.getRestaurantId());
+        }
         line.updateQuantity(quantity);
         line.setNote(note);
         cartItemPort.save(line);
@@ -165,6 +174,13 @@ public class CartService implements CartUseCase {
             return UUID.fromString(raw);
         } catch (IllegalArgumentException ex) {
             throw new ValidationException("invalid uuid", Map.of(field, "must be a valid UUID"));
+        }
+    }
+
+    private void assertRestaurantOpen(UUID id) {
+        if (id == null || restaurantPort.findById(id)
+                .filter(shop -> shop.getStatus() == RestaurantStatus.ACTIVE && shop.isOpen()).isEmpty()) {
+            throw new ValidationException("restaurant is closed", Map.of("restaurantId", "must be open"));
         }
     }
 

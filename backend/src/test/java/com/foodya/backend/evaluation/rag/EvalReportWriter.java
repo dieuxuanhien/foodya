@@ -40,7 +40,7 @@ final class EvalReportWriter {
                       GoldenSet goldenSet,
                       List<ConfigurationResult> configurations) throws IOException {
         Map<String, Object> report = new LinkedHashMap<>();
-        report.put("schemaVersion", 1);
+        report.put("schemaVersion", 2);
         report.put("harness", "rag-eval");
         report.put("embeddings", embeddingMode);
         report.put("k", 10);
@@ -64,7 +64,7 @@ final class EvalReportWriter {
 
         Map<String, Object> definitions = new LinkedHashMap<>();
         definitions.put("recallAt10",
-                "mean over variants with expected items of (1 if any expected item is in the top 10, else 0)");
+                "mean fraction of distinct expected names found in the top 10 over variants with expected items");
         definitions.put("mrrAt10",
                 "mean over variants with expected items of reciprocal rank of the first expected item in the top 10");
         definitions.put("groundedValidity",
@@ -104,6 +104,8 @@ final class EvalReportWriter {
         Map<String, Object> metrics = new LinkedHashMap<>();
         metrics.put("recallAt10", ratio(EvalMetrics.meanRecallAt10(variants)));
         metrics.put("mrrAt10", ratio(EvalMetrics.meanMrrAt10(variants)));
+        metrics.put("meetsRankingTargets", EvalMetrics.meanRecallAt10(variants) >= 0.80
+                && EvalMetrics.meanMrrAt10(variants) >= 0.70);
         metrics.put("groundedValidity", ratio(EvalMetrics.groundedValidity(variants)));
         metrics.put("latencyP50Ms", EvalMetrics.percentileLatencyMillis(variants, 50));
         metrics.put("latencyP95Ms", EvalMetrics.percentileLatencyMillis(variants, 95));
@@ -177,7 +179,7 @@ final class EvalReportWriter {
         return hits;
     }
 
-    private static Map<String, List<String>> forbiddenByQueryId(GoldenSet goldenSet) {
+    static Map<String, List<String>> forbiddenByQueryId(GoldenSet goldenSet) {
         Map<String, List<String>> forbidden = new LinkedHashMap<>();
         for (GoldenSet.GoldenQuery query : goldenSet.queries()) {
             forbidden.put(query.id(), query.forbidItemNames());

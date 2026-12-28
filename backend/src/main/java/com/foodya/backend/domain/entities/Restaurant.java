@@ -187,6 +187,11 @@ public class Restaurant {
         this.status = status;
     }
 
+    /** Shared upper bound for discovery (straight-line) and checkout (route distance). */
+    public BigDecimal deliveryLimitKm(BigDecimal platformLimitKm) {
+        return maxDeliveryKm == null ? platformLimitKm : platformLimitKm.min(maxDeliveryKm);
+    }
+
     public BigDecimal getMaxDeliveryKm() {
         return maxDeliveryKm;
     }

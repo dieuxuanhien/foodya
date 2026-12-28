@@ -86,6 +86,21 @@ with stale names or dish context; this rebuild repopulates them from the new men
 mvn test
 ```
 
+### Rehearse recommendations without Flash
+
+Run the application from this directory with the following override to skip text generation.
+The default remains enabled. Search may still use one query embedding per turn. Catalog indexing
+has its own embedding requests.
+
+```bash
+FOODYA_AI_GENERATION_ENABLED=false mvn spring-boot:run
+```
+
+Chat keeps at most five suggestions. The customer budget covers food before delivery fees.
+A group amount is shared across the requested portions unless the customer specifies a
+per-person price. Distances in suggestions are straight-line estimates. Checkout verifies
+the route against both the platform limit and the restaurant limit.
+
 ### RAG evaluation harness (#17)
 
 The retrieval-quality harness runs the shipped `AiRetrievalUseCase` seam against the 80-query
@@ -112,3 +127,11 @@ FOODYA_EVAL_EMBEDDING=google GOOGLE_AI_STUDIO_API_KEY=... mvn -Prag-eval test
 The report records which backend produced the numbers. Measured configurations: the shipped
 default (`vector-only`) and the opt-in lexical + RRF path (`hybrid-rrf`), toggled inside the
 evaluation database only.
+
+Report schema 2 scores up to ten retrieved candidates. Recall@10 averages the fraction
+of distinct expected names found per scored query variant. MRR uses the first expected
+name. Candidate validity measures the structured constraints in the fixtures. The harness
+does not score generated answers or measure HTTP latency.
+Forbidden items fail the evaluation. The report includes a ranking pass flag.
+Use `mvn -Prag-eval -Dfoodya.eval.enforceRanking=true test` to enforce Recall@10 ≥ 0.80
+and MRR@10 ≥ 0.70 for both configurations.

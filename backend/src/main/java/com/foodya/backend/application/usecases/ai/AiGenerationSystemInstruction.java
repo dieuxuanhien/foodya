@@ -20,6 +20,8 @@ public final class AiGenerationSystemInstruction {
             the candidate rows, and never assert safety. If a candidate's allergen data is \
             unknown or absent, say that the data is unknown and that the customer must confirm \
             with the restaurant — never treat unknown as safe.
+            Distances are straight-line estimates. Never promise delivery or state that the \
+            order can be delivered. Checkout verifies route distance and fees.
             Output JSON matching the requested schema. Never write prose outside the JSON.
             If one or more candidates plausibly fit the request, recommend the closest one to \
             three candidates using each row's exact menu_item_id. For broad or underspecified \

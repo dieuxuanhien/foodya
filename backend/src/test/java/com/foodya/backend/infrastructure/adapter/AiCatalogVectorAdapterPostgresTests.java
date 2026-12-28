@@ -50,6 +50,7 @@ class AiCatalogVectorAdapterPostgresTests {
         jdbcTemplate.execute("DROP TABLE IF EXISTS restaurants");
         jdbcTemplate.execute("""
                 CREATE TABLE restaurants (
+                    is_open BOOLEAN NOT NULL DEFAULT TRUE,
                     id UUID PRIMARY KEY,
                     name TEXT NOT NULL,
                     cuisine_type TEXT NOT NULL,
@@ -182,6 +183,18 @@ class AiCatalogVectorAdapterPostgresTests {
                 embedding(), 10, Set.of(), null, null, Set.of(), Set.of())))
                 .extracting(AiCatalogVectorHit::menuItemId)
                 .containsExactly(live);
+    }
+
+    @Test
+    void activeClosedShopsAreExcludedAndCuisineUsesCatalogMetadataSpelling() {
+        UUID shop = seedRestaurant("Local", "fusion", "cell-a", "4.5");
+        UUID dish = seedItem(shop, "Bun", "40000", "{\"cuisineType\":\"vietnamese\"}", true, true);
+        seedChunk(shop, dish);
+        AiCatalogSearchQuery query = AiCatalogSearchQuery.active(
+                embedding(), 10, Set.of(), null, null, Set.of("vietnamese"), Set.of());
+        assertThat(adapter.search(query)).extracting(AiCatalogVectorHit::menuItemId).containsExactly(dish);
+        jdbcTemplate.update("UPDATE restaurants SET is_open = FALSE WHERE id = ?", shop);
+        assertThat(adapter.search(query)).isEmpty();
     }
 
     private static UUID seedRestaurant(String name, String cuisine, String cell, String rating) {
