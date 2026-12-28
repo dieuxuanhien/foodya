@@ -4,7 +4,6 @@ import com.foodya.backend.application.dto.PaginatedResult;
 import com.foodya.backend.application.dto.SettlementDetailView;
 import com.foodya.backend.application.dto.SettlementPreview;
 import com.foodya.backend.application.dto.SettlementView;
-import com.foodya.backend.application.exception.ConflictException;
 import com.foodya.backend.application.exception.NotFoundException;
 import com.foodya.backend.application.exception.ValidationException;
 import com.foodya.backend.application.ports.in.SettlementUseCase;
@@ -12,91 +11,42 @@ import com.foodya.backend.application.ports.out.SettlementPort;
 import com.foodya.backend.application.ports.out.UserAccountPort;
 import com.foodya.backend.application.support.PaginationPolicy;
 import com.foodya.backend.domain.entities.Settlement;
-import com.foodya.backend.domain.policies.SettlementPolicy;
 import com.foodya.backend.domain.value_objects.PayeeType;
-import com.foodya.backend.domain.value_objects.SettlementLine;
 
 import java.math.BigDecimal;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-/**
- * Admin-side settlement of merchant revenue and driver earnings.
- *
- * <p>The preview never trusts a running balance: it is recomputed from the orders that have no settlement
- * line yet, using the fee amounts snapshotted on each order. Settling writes one immutable record, so the
- * history is a ledger rather than a mutable counter.
- */
+/** Read-only historical settlement records. All new payouts require a wallet withdrawal receipt. */
 public class SettlementService implements SettlementUseCase {
 
     private final SettlementPort settlementPort;
     private final UserAccountPort userAccountPort;
-    private final AuditLogService auditLogService;
     private final PaginationPolicy paginationPolicy;
 
     public SettlementService(SettlementPort settlementPort,
                              UserAccountPort userAccountPort,
-                             AuditLogService auditLogService,
                              PaginationPolicy paginationPolicy) {
         this.settlementPort = settlementPort;
         this.userAccountPort = userAccountPort;
-        this.auditLogService = auditLogService;
         this.paginationPolicy = paginationPolicy;
     }
 
     @Override
     public List<SettlementPreview> previews(PayeeType payeeType) {
-        Map<UUID, List<SettlementLine>> grouped = new LinkedHashMap<>();
-        for (SettlementPort.PayeeOrder po : settlementPort.findUnsettledOrders(payeeType)) {
-            if (!SettlementPolicy.isPayable(po.order(), payeeType)) {
-                continue;
-            }
-            grouped.computeIfAbsent(po.payeeUserId(), k -> new java.util.ArrayList<>())
-                    .add(SettlementPolicy.lineFor(po.order(), payeeType));
-        }
-        return grouped.entrySet().stream()
-                .map(e -> preview(payeeType, e.getKey(), e.getValue()))
-                .toList();
+        throw retiredWorkflow();
     }
 
     @Override
     public SettlementPreview preview(PayeeType payeeType, UUID payeeUserId) {
-        List<SettlementLine> lines = settlementPort.findUnsettledOrders(payeeType, payeeUserId).stream()
-                .filter(po -> SettlementPolicy.isPayable(po.order(), payeeType))
-                .map(po -> SettlementPolicy.lineFor(po.order(), payeeType))
-                .toList();
-        return preview(payeeType, payeeUserId, lines);
+        throw retiredWorkflow();
     }
 
     @Override
     public SettlementDetailView settle(PayeeType payeeType, UUID payeeUserId, BigDecimal expectedNetAmount,
                                        String note, String actor) {
-        List<SettlementLine> lines = settlementPort.findUnsettledOrders(payeeType, payeeUserId).stream()
-                .filter(po -> SettlementPolicy.isPayable(po.order(), payeeType))
-                .map(po -> SettlementPolicy.lineFor(po.order(), payeeType))
-                .toList();
-        if (lines.isEmpty()) {
-            throw new ValidationException("nothing to settle for this payee",
-                    Map.of("payeeUserId", "no unsettled completed orders"));
-        }
-
-        BigDecimal currentNet = SettlementPolicy.totals(lines).netAmount();
-        if (expectedNetAmount != null && expectedNetAmount.compareTo(currentNet) != 0) {
-            throw new ConflictException("balance changed to " + currentNet.toPlainString()
-                    + " since it was loaded; review it and confirm again");
-        }
-
-        Settlement settlement = Settlement.create(payeeType, payeeUserId, lines, note, actor);
-        Settlement saved = settlementPort.save(settlement);
-
-        auditLogService.securityEvent(actor, "ADMIN_SETTLEMENT_" + saved.getDirection().name(),
-                payeeType.name(), payeeUserId.toString(), null,
-                saved.getDirection().name() + " " + saved.getNetAmount().toPlainString()
-                        + " for " + saved.getOrderCount() + " orders");
-
-        return toDetail(saved, payeeType);
+        throw retiredWorkflow();
     }
 
     @Override
@@ -119,11 +69,9 @@ public class SettlementService implements SettlementUseCase {
         return toDetail(settlement, settlement.getPayeeType());
     }
 
-    private SettlementPreview preview(PayeeType payeeType, UUID payeeUserId, List<SettlementLine> lines) {
-        SettlementPolicy.Totals totals = SettlementPolicy.totals(lines);
-        return new SettlementPreview(payeeType, payeeUserId, payeeName(payeeType, payeeUserId),
-                totals.direction(), totals.orderCount(), totals.grossAmount(), totals.platformFeeAmount(),
-                totals.cashCollectedAmount(), totals.netAmount());
+    private static ValidationException retiredWorkflow() {
+        return new ValidationException("order settlements are retired; use internal wallet balances and withdrawal requests",
+                Map.of("workflow", "wallet payouts require an external bank transfer receipt"));
     }
 
     private SettlementDetailView toDetail(Settlement s, PayeeType payeeType) {

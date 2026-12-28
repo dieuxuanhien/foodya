@@ -1,11 +1,13 @@
 package com.foodya.backend.infrastructure.adapter;
 
 import com.foodya.backend.application.ports.out.PaymentTransactionPort;
+import com.foodya.backend.application.exception.NotFoundException;
 import com.foodya.backend.domain.entities.PaymentTransaction;
 import com.foodya.backend.domain.value_objects.PaymentTransactionStatus;
 import com.foodya.backend.infrastructure.mapper.PaymentTransactionMapper;
 import com.foodya.backend.infrastructure.repository.PaymentTransactionRepository;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -13,6 +15,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 @Component
 public class PaymentTransactionPersistenceAdapter implements PaymentTransactionPort {
@@ -24,6 +27,13 @@ public class PaymentTransactionPersistenceAdapter implements PaymentTransactionP
                                                  PaymentTransactionMapper mapper) {
         this.repository = repository;
         this.mapper = mapper;
+    }
+
+    @Override
+    @Transactional
+    public <T> T withOrderLock(UUID orderId, Supplier<T> work) {
+        repository.lockOrder(orderId).orElseThrow(() -> new NotFoundException("Order not found"));
+        return work.get();
     }
 
     @Override

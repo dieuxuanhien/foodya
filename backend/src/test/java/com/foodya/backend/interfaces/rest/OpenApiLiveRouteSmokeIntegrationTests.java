@@ -33,9 +33,16 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "spring.datasource.url=jdbc:h2:mem:foodya_openapi;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
+        "foodya.vnpay.tmn-code=TESTCODE",
+        "foodya.vnpay.hash-secret=test-only-smoke-signing-key"
+})
 @ActiveProfiles("test")
 class OpenApiLiveRouteSmokeIntegrationTests {
+
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    private com.foodya.backend.application.ports.out.GeoPort geo;
 
     private static final String PASSWORD = "Strong@123";
     private static final String SEEDED_ADMIN_USER_ID = "12121212-1212-1212-1212-121212121212";
@@ -69,6 +76,7 @@ class OpenApiLiveRouteSmokeIntegrationTests {
 
     @Test
     void shouldInvokeEveryDocumentedRouteOnLiveServer() throws Exception {
+        org.mockito.Mockito.doReturn("Test address").when(geo).reverseGeocodeVi(10.77, 106.70);
         JsonNode openApi = request("GET", "/v3/api-docs", null, null).bodyJson;
         Set<String> expectedOperations = extractOperations(openApi);
 
@@ -222,6 +230,57 @@ class OpenApiLiveRouteSmokeIntegrationTests {
             case "POST /api/v1/delivery/batches/{batchId}/orders/{orderId}/pickup" -> assertNot5xx(request("POST", "/api/v1/delivery/batches/" + randomId + "/orders/" + SEEDED_ASSIGNED_ORDER_ID + "/pickup", auth.deliveryAccess, null));
             case "POST /api/v1/delivery/batches/{batchId}/orders/{orderId}/fail" -> assertNot5xx(request("POST", "/api/v1/delivery/batches/" + randomId + "/orders/" + randomId + "/fail?reason=smoke", auth.deliveryAccess, null));
             case "POST /api/v1/delivery/orders/{orderId}/reject" -> assertNot5xx(request("POST", "/api/v1/delivery/orders/" + randomId + "/reject", auth.deliveryAccess, null));
+            case "GET /api/v1/admin/wallets" -> assertNot5xx(request("GET",
+                    "/api/v1/admin/wallets", auth.adminAccess, null));
+            case "GET /api/v1/admin/wallets/{ownerUserId}/transactions" -> assertNot5xx(request("GET",
+                    "/api/v1/admin/wallets/" + randomId + "/transactions?walletType=CUSTOMER", auth.adminAccess, null));
+            case "GET /api/v1/admin/wallet-withdrawals" -> assertNot5xx(request("GET",
+                    "/api/v1/admin/wallet-withdrawals", auth.adminAccess, null));
+            case "POST /api/v1/admin/wallet-withdrawals/{id}/begin-transfer" -> assertNot5xx(request("POST",
+                    "/api/v1/admin/wallet-withdrawals/" + randomId + "/begin-transfer", auth.adminAccess, null));
+            case "POST /api/v1/admin/wallet-withdrawals/{id}/pay" -> assertNot5xx(request("POST",
+                    "/api/v1/admin/wallet-withdrawals/" + randomId + "/pay", auth.adminAccess, "{\"bankTransactionId\":\"smoke\"}"));
+            case "POST /api/v1/admin/wallet-withdrawals/{id}/reject" -> assertNot5xx(request("POST",
+                    "/api/v1/admin/wallet-withdrawals/" + randomId + "/reject", auth.adminAccess, "{\"reason\":\"smoke\"}"));
+            case "GET /api/v1/admin/orders/{id}" -> assertNot5xx(request("GET",
+                    "/api/v1/admin/orders/" + randomId, auth.adminAccess, null));
+            case "GET /api/v1/customer/wallet" -> assertNot5xx(request("GET",
+                    "/api/v1/customer/wallet", auth.customerAccess, null));
+            case "GET /api/v1/customer/wallet/transactions" -> assertNot5xx(request("GET",
+                    "/api/v1/customer/wallet/transactions", auth.customerAccess, null));
+            case "GET /api/v1/customer/wallet/withdrawals" -> assertNot5xx(request("GET",
+                    "/api/v1/customer/wallet/withdrawals", auth.customerAccess, null));
+            case "POST /api/v1/customer/wallet/withdrawals" -> assertNot5xx(request("POST",
+                    "/api/v1/customer/wallet/withdrawals", auth.customerAccess, "{\"amount\":10000,\"bankCode\":\"TEST\",\"bankName\":\"Test\",\"accountName\":\"Test\",\"accountNumber\":\"123\"}"));
+            case "POST /api/v1/customer/wallet/withdrawals/{id}/cancel" -> assertNot5xx(request("POST",
+                    "/api/v1/customer/wallet/withdrawals/" + randomId + "/cancel", auth.customerAccess, null));
+            case "POST /api/v1/delivery/wallet/main/transfer-to-advance" -> assertNot5xx(request("POST",
+                    "/api/v1/delivery/wallet/main/transfer-to-advance", auth.deliveryAccess, "{\"amount\":10000}"));
+            case "POST /api/v1/delivery/wallet/advance/transfer-to-main" -> assertNot5xx(request("POST",
+                    "/api/v1/delivery/wallet/advance/transfer-to-main", auth.deliveryAccess, "{\"amount\":10000}"));
+            case "POST /api/v1/delivery/wallet/advance/top-ups" -> assertNot5xx(request("POST",
+                    "/api/v1/delivery/wallet/advance/top-ups", auth.deliveryAccess, "{\"amount\":10000}"));
+            case "GET /api/v1/delivery/wallet" -> assertNot5xx(request("GET",
+                    "/api/v1/delivery/wallet", auth.deliveryAccess, null));
+            case "GET /api/v1/delivery/wallet/transactions" -> assertNot5xx(request("GET",
+                    "/api/v1/delivery/wallet/transactions?walletType=MAIN", auth.deliveryAccess, null));
+            case "GET /api/v1/delivery/wallet/withdrawals" -> assertNot5xx(request("GET",
+                    "/api/v1/delivery/wallet/withdrawals", auth.deliveryAccess, null));
+            case "POST /api/v1/delivery/wallet/withdrawals" -> assertNot5xx(request("POST",
+                    "/api/v1/delivery/wallet/withdrawals", auth.deliveryAccess, "{\"amount\":10000,\"bankCode\":\"TEST\",\"bankName\":\"Test\",\"accountName\":\"Test\",\"accountNumber\":\"123\"}"));
+            case "POST /api/v1/delivery/wallet/withdrawals/{id}/cancel" -> assertNot5xx(request("POST",
+                    "/api/v1/delivery/wallet/withdrawals/" + randomId + "/cancel", auth.deliveryAccess, null));
+            case "GET /api/v1/merchant/wallet" -> assertNot5xx(request("GET",
+                    "/api/v1/merchant/wallet", auth.merchantAccess, null));
+            case "GET /api/v1/merchant/wallet/transactions" -> assertNot5xx(request("GET",
+                    "/api/v1/merchant/wallet/transactions", auth.merchantAccess, null));
+            case "GET /api/v1/merchant/wallet/withdrawals" -> assertNot5xx(request("GET",
+                    "/api/v1/merchant/wallet/withdrawals", auth.merchantAccess, null));
+            case "POST /api/v1/merchant/wallet/withdrawals" -> assertNot5xx(request("POST",
+                    "/api/v1/merchant/wallet/withdrawals", auth.merchantAccess, "{\"amount\":10000,\"bankCode\":\"TEST\",\"bankName\":\"Test\",\"accountName\":\"Test\",\"accountNumber\":\"123\"}"));
+            case "POST /api/v1/merchant/wallet/withdrawals/{id}/cancel" -> assertNot5xx(request("POST",
+                    "/api/v1/merchant/wallet/withdrawals/" + randomId + "/cancel", auth.merchantAccess, null));
+
             case "GET /api/v1/admin/settlements/pending" -> assertNot5xx(request("GET", "/api/v1/admin/settlements/pending?payeeType=MERCHANT", auth.adminAccess, null));
             case "GET /api/v1/admin/settlements/pending/{payeeType}/{payeeUserId}" -> assertNot5xx(request("GET", "/api/v1/admin/settlements/pending/DRIVER/" + randomId, auth.adminAccess, null));
             case "POST /api/v1/admin/settlements/{payeeType}/{payeeUserId}/settle" -> assertNot5xx(request("POST", "/api/v1/admin/settlements/MERCHANT/" + randomId + "/settle", auth.adminAccess, "{}"));

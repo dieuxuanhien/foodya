@@ -32,6 +32,8 @@ public interface AdminGovernanceUseCase {
 
     PaginatedResult<OrderData> listOrders(OrderStatus status, Integer page, Integer size);
 
+    OrderData getOrderById(UUID orderId);
+
     PaginatedResult<MenuCategoryData> listMenuCategories(UUID restaurantId, Integer page, Integer size);
 
     PaginatedResult<MenuItemData> listMenuItems(UUID restaurantId, String taxonomyCode, String keyword, Integer page, Integer size);

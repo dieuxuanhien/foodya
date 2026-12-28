@@ -10,6 +10,7 @@ import com.foodya.backend.application.exception.ForbiddenException;
 import com.foodya.backend.application.exception.NotFoundException;
 import com.foodya.backend.application.exception.ValidationException;
 import com.foodya.backend.application.ports.in.OrderLifecycleUseCase;
+import com.foodya.backend.application.ports.in.WalletUseCase;
 import com.foodya.backend.application.ports.out.DeliveryRouteQueryPort;
 import com.foodya.backend.application.ports.out.DeliveryTrackingPointPort;
 import com.foodya.backend.application.ports.out.DriverMatchingPort;
@@ -56,6 +57,7 @@ public class OrderLifecycleService implements OrderLifecycleUseCase {
     private final DriverOnlineSessionPort driverOnlineSessionPort;
     private final DeliveryRouteQueryPort deliveryRouteQueryPort;
     private final OrderClosureService orderClosureService;
+    private final WalletUseCase walletUseCase;
 
     public OrderLifecycleService(OrderManagementPort orderManagementPort,
                                  RestaurantPort restaurantPort,
@@ -67,7 +69,8 @@ public class OrderLifecycleService implements OrderLifecycleUseCase {
                                  DriverMatchingPort driverMatchingPort,
                                  DriverOnlineSessionPort driverOnlineSessionPort,
                                  DeliveryRouteQueryPort deliveryRouteQueryPort,
-                                 OrderClosureService orderClosureService) {
+                                 OrderClosureService orderClosureService,
+                                 WalletUseCase walletUseCase) {
         this.orderManagementPort = orderManagementPort;
         this.restaurantPort = restaurantPort;
         this.deliveryTrackingPointPort = deliveryTrackingPointPort;
@@ -79,6 +82,7 @@ public class OrderLifecycleService implements OrderLifecycleUseCase {
         this.driverOnlineSessionPort = driverOnlineSessionPort;
         this.deliveryRouteQueryPort = deliveryRouteQueryPort;
         this.orderClosureService = orderClosureService;
+        this.walletUseCase = walletUseCase;
     }
 
     public PaginatedResult<OrderSummaryView> customerOrders(UUID customerUserId, Integer page, Integer size) {
@@ -241,6 +245,8 @@ public class OrderLifecycleService implements OrderLifecycleUseCase {
         Order order = requireOrder(orderId);
         assertAssignedDriver(driverUserId, order);
         if (targetStatus == OrderStatus.DELIVERING) {
+            // Reject pickup before advancing state if the driver's advance wallet cannot cover the COD float.
+            walletUseCase.fundCodPickup(orderId, driverUserId);
             try {
                 order.deliveryStart();
             } catch (IllegalStateException ex) {

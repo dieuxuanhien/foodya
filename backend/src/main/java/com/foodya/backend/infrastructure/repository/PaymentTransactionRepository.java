@@ -2,7 +2,11 @@ package com.foodya.backend.infrastructure.repository;
 
 import com.foodya.backend.domain.value_objects.PaymentTransactionStatus;
 import com.foodya.backend.infrastructure.persistence.models.PaymentTransactionPersistenceModel;
+import com.foodya.backend.infrastructure.persistence.models.OrderPersistenceModel;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
 
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -10,6 +14,10 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface PaymentTransactionRepository extends JpaRepository<PaymentTransactionPersistenceModel, UUID> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT o FROM OrderPersistenceModel o WHERE o.id = ?1")
+    Optional<OrderPersistenceModel> lockOrder(UUID orderId);
 
     Optional<PaymentTransactionPersistenceModel> findByGatewayTxnRef(String gatewayTxnRef);
 

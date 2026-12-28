@@ -1,6 +1,7 @@
 package com.foodya.backend.application.usecases;
 
 import com.foodya.backend.application.ports.in.PaymentUseCase;
+import com.foodya.backend.application.ports.in.WalletUseCase;
 import com.foodya.backend.application.ports.out.DriverOnlineSessionPort;
 import com.foodya.backend.application.ports.out.OrderBatchPort;
 import com.foodya.backend.application.ports.out.OrderEventPublisherPort;
@@ -53,7 +54,7 @@ class OrderClosureServiceTest {
 
         service = new OrderClosureService(orderManagementPort, orderBatchPort, driverOnlineSessionPort,
                 mock(OrderPaymentPort.class), mock(RestaurantPort.class), mock(OrderEventPublisherPort.class),
-                paymentUseCase, systemParameterPort);
+                paymentUseCase, systemParameterPort, mock(WalletUseCase.class));
     }
 
     private Order order(OrderStatus status, PaymentStatus paymentStatus) {
@@ -85,7 +86,7 @@ class OrderClosureServiceTest {
         Order o = order(OrderStatus.CANCELLED, PaymentStatus.PAID);
         DriverOnlineSession session = busySession(driverId);
         when(driverOnlineSessionPort.findActiveSession(driverId)).thenReturn(Optional.of(session));
-        when(paymentUseCase.refundOrder(eq(o.getId()), anyString(), anyString(), anyString()))
+        when(paymentUseCase.refundOrder(eq(o.getId()), anyString(), anyString()))
                 .thenReturn(new PaymentUseCase.PaymentRefundView(true, "REFUNDED", "refunded"));
 
         boolean refunded = service.onClosed(o, batchId, driverId, "customer", "changed my mind");
@@ -103,14 +104,14 @@ class OrderClosureServiceTest {
         boolean refunded = service.onClosed(o, null, null, "merchant", "closed");
 
         assertThat(refunded).isFalse();
-        verify(paymentUseCase, never()).refundOrder(any(), anyString(), anyString(), anyString());
+        verify(paymentUseCase, never()).refundOrder(any(), anyString(), anyString());
     }
 
     @Test
     void aFailingRefundDoesNotBreakTheClosure() {
         Order o = order(OrderStatus.CANCELLED, PaymentStatus.PAID);
-        when(paymentUseCase.refundOrder(any(), anyString(), anyString(), anyString()))
-                .thenThrow(new IllegalStateException("gateway down"));
+        when(paymentUseCase.refundOrder(any(), anyString(), anyString()))
+                .thenThrow(new IllegalStateException("wallet unavailable"));
 
         boolean refunded = service.onClosed(o, null, null, "system", "timeout");
 
@@ -123,14 +124,14 @@ class OrderClosureServiceTest {
         when(orderManagementPort.findStaleByStatus(eq(OrderStatus.PENDING), any())).thenReturn(List.of(stale));
         when(orderManagementPort.findStaleByStatus(eq(OrderStatus.ACCEPTED), any())).thenReturn(List.of());
         when(orderManagementPort.findById(stale.getId())).thenReturn(Optional.of(stale));
-        when(paymentUseCase.refundOrder(eq(stale.getId()), anyString(), anyString(), anyString()))
+        when(paymentUseCase.refundOrder(eq(stale.getId()), anyString(), anyString()))
                 .thenReturn(new PaymentUseCase.PaymentRefundView(true, "REFUNDED", "refunded"));
 
         int cancelled = service.cancelTimedOutOrders();
 
         assertThat(cancelled).isEqualTo(1);
         assertThat(stale.getStatus()).isEqualTo(OrderStatus.CANCELLED);
-        verify(paymentUseCase).refundOrder(eq(stale.getId()), anyString(), anyString(), anyString());
+        verify(paymentUseCase).refundOrder(eq(stale.getId()), anyString(), anyString());
     }
 
     @Test

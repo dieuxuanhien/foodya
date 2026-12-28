@@ -2,7 +2,6 @@ package com.foodya.backend.application.usecases;
 
 import com.foodya.backend.application.dto.PaymentGatewayDtos.PaymentInitRequest;
 import com.foodya.backend.application.dto.PaymentGatewayDtos.PaymentInitResult;
-import com.foodya.backend.application.dto.PaymentGatewayDtos.PaymentRefundRequest;
 import com.foodya.backend.application.dto.PaymentGatewayDtos.PaymentVerifyResult;
 import com.foodya.backend.application.exception.ForbiddenException;
 import com.foodya.backend.application.exception.NotFoundException;
@@ -12,6 +11,7 @@ import com.foodya.backend.application.ports.out.OrderManagementPort;
 import com.foodya.backend.application.ports.out.OrderPaymentPort;
 import com.foodya.backend.application.ports.out.PaymentGatewayPort;
 import com.foodya.backend.application.ports.out.PaymentTransactionPort;
+import com.foodya.backend.application.ports.out.WalletPort;
 import com.foodya.backend.domain.entities.Order;
 import com.foodya.backend.domain.entities.OrderPayment;
 import com.foodya.backend.domain.entities.PaymentTransaction;
@@ -22,43 +22,33 @@ import org.slf4j.LoggerFactory;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.OffsetDateTime;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
 import java.util.Map;
 import java.util.UUID;
 
 /**
- * Framework-free VNPAY payment orchestration.
- *
- * <p>Idempotency: VNPAY retries IPNs, and the customer may reload the return URL. A transaction that is
- * already COMPLETED short-circuits before any state is touched, and {@code syncOrderPayment} only
- * transitions UNPAID → PAID once.
- *
- * <p>A payment can also arrive after the order was cancelled or failed. In that case the money is not
- * applied to the order (the customer was already told it is closed); it is refunded instead.
+ * VNPay confirms incoming payments. Refunds are Foodya credits, serialized with
+ * the payment state for each order, including callbacks and background retries.
  */
 public class PaymentService implements PaymentUseCase {
 
     private static final Logger log = LoggerFactory.getLogger(PaymentService.class);
-    private static final String VNPAY_SUCCESS = "00";
-    /** Status reported to the controller so it can answer the gateway with IPN code 04. */
-    public static final String AMOUNT_MISMATCH = "AMOUNT_MISMATCH";
-    private static final DateTimeFormatter VNPAY_TXN_DATE =
-            DateTimeFormatter.ofPattern("yyyyMMddHHmmss").withZone(ZoneId.of("Asia/Ho_Chi_Minh"));
 
     private final OrderManagementPort orderManagementPort;
     private final OrderPaymentPort orderPaymentPort;
     private final PaymentTransactionPort paymentTransactionPort;
     private final PaymentGatewayPort paymentGatewayPort;
+    private final WalletPort walletPort;
 
     public PaymentService(OrderManagementPort orderManagementPort,
                           OrderPaymentPort orderPaymentPort,
                           PaymentTransactionPort paymentTransactionPort,
-                          PaymentGatewayPort paymentGatewayPort) {
+                          PaymentGatewayPort paymentGatewayPort,
+                          WalletPort walletPort) {
         this.orderManagementPort = orderManagementPort;
         this.orderPaymentPort = orderPaymentPort;
         this.paymentTransactionPort = paymentTransactionPort;
         this.paymentGatewayPort = paymentGatewayPort;
+        this.walletPort = walletPort;
     }
 
     @Override
@@ -70,21 +60,24 @@ public class PaymentService implements PaymentUseCase {
             throw new ValidationException("COD orders are paid on delivery",
                     Map.of("paymentMethod", "must be one of VNPAY, VNPAY_QR, VNPAY_ATM, VNPAY_CARD"));
         }
-        if (order.getPaymentStatus() == PaymentStatus.PAID) {
-            throw new ValidationException("order is already paid", Map.of("paymentStatus", "PAID"));
+        if (order.getPaymentStatus() != PaymentStatus.UNPAID) {
+            throw new ValidationException("order cannot be paid again", Map.of("paymentStatus", order.getPaymentStatus().name()));
         }
         if (order.getStatus() != OrderStatus.PENDING && order.getStatus() != OrderStatus.ACCEPTED) {
             throw new ValidationException("order can no longer be paid online",
                     Map.of("status", order.getStatus().name()));
         }
 
+        if (order.getTotalAmount().signum() <= 0 || order.getTotalAmount().stripTrailingZeros().scale() > 0) {
+            throw new ValidationException("invalid VND payment amount", Map.of("amount", "must be positive whole VND"));
+        }
         PaymentInitResult result = paymentGatewayPort.initiate(new PaymentInitRequest(
                 order.getId(), order.getOrderCode(), order.getTotalAmount(),
                 "Thanh toan don hang " + order.getOrderCode(), returnUrl, ipAddress, method.name()));
 
         PaymentTransaction txn = PaymentTransaction.create(order.getId(), method.toPersistedMethod(),
                 PaymentGateway.VNPAY, result.transactionRef(),
-                order.getTotalAmount().longValue(), returnUrl, ipAddress);
+                order.getTotalAmount().longValueExact(), returnUrl, ipAddress);
         txn.setTransactionDate(result.transactionDate());
         txn.markProcessing(result.paymentUrl());
         txn = paymentTransactionPort.save(txn);
@@ -97,21 +90,37 @@ public class PaymentService implements PaymentUseCase {
     public PaymentCallbackResult handleCallback(Map<String, String> params) {
         PaymentVerifyResult verify = paymentGatewayPort.verifyCallback(params);
         String txnRef = verify.transactionRef();
-        PaymentTransaction txn = paymentTransactionPort.findByGatewayTxnRef(txnRef).orElse(null);
-        if (!verify.verified()) {
-            return new PaymentCallbackResult(false, false, null, txnRef, verify.responseCode(),
-                    txn == null ? null : txn.getStatus().name());
+        if (!verify.verified() || txnRef == null || txnRef.isBlank()) {
+            return new PaymentCallbackResult(false, false, null, txnRef, verify.responseCode(), null);
         }
+        PaymentTransaction txn = paymentTransactionPort.findByGatewayTxnRef(txnRef).orElse(null);
         if (txn == null) {
+            if (verify.success()) {
+                if (verify.amount() == null) {
+                    return new PaymentCallbackResult(true, false, null, txnRef, verify.responseCode(), AMOUNT_MISMATCH);
+                }
+                boolean completed = walletPort.completeTopUp(txnRef, verify.amount(), verify.transactionNo());
+                if (completed) return new PaymentCallbackResult(true, true, null, txnRef, verify.responseCode(), "WALLET_TOPUP_COMPLETED");
+                if (walletPort.hasTopUp(txnRef)) return new PaymentCallbackResult(true, false, null, txnRef, verify.responseCode(), AMOUNT_MISMATCH);
+            } else if (walletPort.failTopUp(txnRef)) {
+                return new PaymentCallbackResult(true, false, null, txnRef, verify.responseCode(), "WALLET_TOPUP_FAILED");
+            }
             log.warn("VNPAY callback for unknown txnRef {}", txnRef);
             return new PaymentCallbackResult(true, false, null, txnRef, verify.responseCode(), null);
         }
-        if (txn.getStatus() == PaymentTransactionStatus.COMPLETED
-                || txn.getStatus() == PaymentTransactionStatus.REFUNDED) {
-            return new PaymentCallbackResult(true, true, txn.getOrderId(), txnRef,
-                    verify.responseCode(), txn.getStatus().name());
+        return paymentTransactionPort.withOrderLock(txn.getOrderId(), () -> handleOrderCallback(verify));
+    }
+
+    private PaymentCallbackResult handleOrderCallback(PaymentVerifyResult verify) {
+        String txnRef = verify.transactionRef();
+        // The IPN, browser redirect or expiry job may have finished while we waited for the lock.
+        PaymentTransaction txn = paymentTransactionPort.findByGatewayTxnRef(txnRef)
+                .orElseThrow(() -> new NotFoundException("Payment transaction not found"));
+        if (txn.getStatus() == PaymentTransactionStatus.COMPLETED || txn.getStatus() == PaymentTransactionStatus.REFUNDED) {
+            return new PaymentCallbackResult(true, txn.getStatus() == PaymentTransactionStatus.COMPLETED,
+                    txn.getOrderId(), txnRef, verify.responseCode(), txn.getStatus().name());
         }
-        if (!verifySuccessResponse(verify.responseCode())) {
+        if (!verify.success()) {
             txn.fail("responseCode=" + verify.responseCode());
             paymentTransactionPort.save(txn);
             return new PaymentCallbackResult(true, false, txn.getOrderId(), txnRef,
@@ -119,27 +128,29 @@ public class PaymentService implements PaymentUseCase {
         }
 
         BigDecimal expectedAmount = BigDecimal.valueOf(txn.getAmount());
-        if (verify.amount() != null && verify.amount().compareTo(expectedAmount) != 0) {
+        if (verify.amount() == null || verify.amount().compareTo(expectedAmount) != 0) {
             log.error("VNPAY amount mismatch for txnRef {}: expected {} but gateway reported {}",
                     txnRef, expectedAmount, verify.amount());
             return new PaymentCallbackResult(true, false, txn.getOrderId(), txnRef,
                     verify.responseCode(), AMOUNT_MISMATCH);
         }
 
+        Order order = requireOrder(txn.getOrderId());
         txn.complete(verify.transactionNo(), "responseCode=" + verify.responseCode());
-        paymentTransactionPort.save(txn);
-
-        Order order = orderManagementPort.findById(txn.getOrderId()).orElse(null);
-        if (order != null && isClosed(order)) {
-            // Money arrived for an order that is already cancelled/failed: refund instead of crediting it.
-            log.warn("Payment for closed order {} (status {}) — issuing refund", order.getOrderCode(), order.getStatus());
-            refundTransaction(txn, "system", "127.0.0.1", "Order closed before payment confirmed");
-            return new PaymentCallbackResult(true, false, txn.getOrderId(), txnRef,
-                    verify.responseCode(), txn.getStatus().name());
+        // A second real charge, or an online charge after COD pickup, must not replace the
+        // order's original payment or change the driver's cash collection.
+        boolean extraCharge = order.getPaymentStatus() != PaymentStatus.UNPAID
+                || order.getStatus() == OrderStatus.DELIVERING || order.getStatus() == OrderStatus.SUCCESS;
+        if (extraCharge || isClosed(order)) {
+            refundTransaction(order, txn, "system",
+                    extraCharge ? "Payment cannot be applied to order" : "Order closed before payment confirmed",
+                    !extraCharge);
+        } else {
+            paymentTransactionPort.save(txn);
+            syncOrderPayment(order, txn);
         }
-        syncOrderPayment(txn.getOrderId(), verify.transactionNo() != null ? verify.transactionNo() : txnRef);
-        return new PaymentCallbackResult(true, true, txn.getOrderId(), txnRef,
-                verify.responseCode(), txn.getStatus().name());
+        return new PaymentCallbackResult(true, txn.getStatus() == PaymentTransactionStatus.COMPLETED,
+                txn.getOrderId(), txnRef, verify.responseCode(), txn.getStatus().name());
     }
 
     @Override
@@ -153,19 +164,26 @@ public class PaymentService implements PaymentUseCase {
     }
 
     @Override
-    public PaymentRefundView refundOrder(UUID orderId, String actor, String ipAddress, String reason) {
-        PaymentTransaction txn = paymentTransactionPort
-                .findLatestByOrderIdAndStatus(orderId, PaymentTransactionStatus.COMPLETED)
-                .orElse(null);
-        if (txn == null) {
-            PaymentTransaction latest = paymentTransactionPort.findLatestByOrderId(orderId).orElse(null);
-            if (latest != null && latest.getStatus() == PaymentTransactionStatus.REFUNDED) {
-                return new PaymentRefundView(true, latest.getStatus().name(), "already refunded");
+    public PaymentRefundView refundOrder(UUID orderId, String actor, String reason) {
+        return paymentTransactionPort.withOrderLock(orderId, () -> {
+            Order order = requireOrder(orderId);
+            PaymentTransaction txn = paymentTransactionPort
+                    .findLatestByOrderIdAndStatus(orderId, PaymentTransactionStatus.COMPLETED)
+                    .orElse(null);
+            if (txn == null) {
+                PaymentTransaction latest = paymentTransactionPort.findLatestByOrderId(orderId).orElse(null);
+                if (order.getPaymentStatus() == PaymentStatus.REFUNDED
+                        || (latest != null && latest.getStatus() == PaymentTransactionStatus.REFUNDED)) {
+                    return new PaymentRefundView(true, PaymentStatus.REFUNDED.name(), "already refunded");
+                }
+                return new PaymentRefundView(false, latest == null ? null : latest.getStatus().name(),
+                        "no completed payment to refund");
             }
-            return new PaymentRefundView(false, latest == null ? null : latest.getStatus().name(),
-                    "no completed payment to refund");
-        }
-        return refundTransaction(txn, actor, ipAddress, reason);
+            if (!isClosed(order) && order.getStatus() != OrderStatus.SUCCESS) {
+                return new PaymentRefundView(false, txn.getStatus().name(), "close the active order before refunding");
+            }
+            return refundTransaction(order, txn, actor, reason, true);
+        });
     }
 
     @Override
@@ -176,9 +194,14 @@ public class PaymentService implements PaymentUseCase {
                 new PaymentTransactionStatus[]{PaymentTransactionStatus.PENDING, PaymentTransactionStatus.PROCESSING}) {
             for (PaymentTransaction txn : paymentTransactionPort.findByStatusCreatedBefore(status, cutoff)) {
                 try {
-                    txn.markExpired("expired after " + age.toMinutes() + " minutes without confirmation");
-                    paymentTransactionPort.save(txn);
-                    expired++;
+                    boolean changed = paymentTransactionPort.withOrderLock(txn.getOrderId(), () -> {
+                        var current = paymentTransactionPort.findById(txn.getId()).orElse(null);
+                        if (current == null || current.getStatus() != status) return false;
+                        current.markExpired("expired after " + age.toMinutes() + " minutes without confirmation");
+                        paymentTransactionPort.save(current);
+                        return true;
+                    });
+                    if (changed) expired++;
                 } catch (RuntimeException ex) {
                     log.warn("Could not expire payment transaction {}", txn.getId(), ex);
                 }
@@ -192,9 +215,14 @@ public class PaymentService implements PaymentUseCase {
         int refunded = 0;
         for (PaymentTransaction txn : paymentTransactionPort.findCompletedForClosedOrders()) {
             try {
-                if (refundTransaction(txn, "system", "127.0.0.1", "Order closed").refunded()) {
-                    refunded++;
-                }
+                boolean credited = paymentTransactionPort.withOrderLock(txn.getOrderId(), () -> {
+                    var current = paymentTransactionPort.findById(txn.getId()).orElse(null);
+                    if (current == null || current.getStatus() != PaymentTransactionStatus.COMPLETED) return false;
+                    Order order = requireOrder(current.getOrderId());
+                    if (!isClosed(order)) return false;
+                    return refundTransaction(order, current, "system", "Order closed", true).refunded();
+                });
+                if (credited) refunded++;
             } catch (RuntimeException ex) {
                 log.warn("Refund retry failed for transaction {}", txn.getId(), ex);
             }
@@ -202,68 +230,51 @@ public class PaymentService implements PaymentUseCase {
         return refunded;
     }
 
-    private PaymentRefundView refundTransaction(PaymentTransaction txn, String actor, String ipAddress, String reason) {
-        if (txn.getStatus() == PaymentTransactionStatus.REFUNDED) {
-            return new PaymentRefundView(true, txn.getStatus().name(), "already refunded");
+    private PaymentRefundView refundTransaction(Order order, PaymentTransaction txn, String actor, String reason,
+                                                boolean appliesToOrder) {
+        if (txn.getStatus() != PaymentTransactionStatus.COMPLETED || !order.getId().equals(txn.getOrderId())
+                || txn.getGateway() != PaymentGateway.VNPAY || txn.getAmount() <= 0 || !"VND".equals(txn.getCurrency())) {
+            throw new ValidationException("invalid refund source", Map.of("payment", "expected a confirmed VND payment"));
         }
-        String transactionDate = txn.getTransactionDate() != null
-                ? txn.getTransactionDate()
-                : VNPAY_TXN_DATE.format(txn.getCreatedAt());
-
-        var result = paymentGatewayPort.refund(new PaymentRefundRequest(
-                txn.getGatewayTxnRef(), txn.getAmount(), transactionDate, txn.getGatewayTxnNo(),
-                actor, ipAddress, reason));
-        if (!result.success()) {
-            return new PaymentRefundView(false, txn.getStatus().name(),
-                    "gateway refund failed: " + result.responseCode() + " " + result.message());
-        }
-
-        txn.completeRefund(result.gatewayTransactionNo(), "refund:" + result.responseCode());
+        walletPort.creditCustomerRefund(order.getCustomerUserId(), order.getId(), txn.getId(),
+                BigDecimal.valueOf(txn.getAmount()), actor, reason);
+        txn.refund();
         paymentTransactionPort.save(txn);
-
-        orderManagementPort.findById(txn.getOrderId()).ifPresent(order -> {
-            if (order.getPaymentStatus() == PaymentStatus.PAID) {
-                order.markRefunded();
-                orderManagementPort.save(order);
-            }
-            orderPaymentPort.findByOrderId(order.getId()).ifPresent(payment -> {
-                payment.setPaymentStatus(PaymentStatus.REFUNDED);
-                orderPaymentPort.save(payment);
-            });
-        });
-        return new PaymentRefundView(true, txn.getStatus().name(), "refunded");
+        if (appliesToOrder) syncOrderPayment(order, txn);
+        return new PaymentRefundView(true, txn.getStatus().name(), "credited to customer wallet");
     }
 
     private static boolean isClosed(Order order) {
         return order.getStatus() == OrderStatus.CANCELLED || order.getStatus() == OrderStatus.FAILED;
     }
 
-    private void syncOrderPayment(UUID orderId, String gatewayTxnNo) {
-        Order order = orderManagementPort.findById(orderId)
-                .orElseThrow(() -> new NotFoundException("Order not found"));
+    private void syncOrderPayment(Order order, PaymentTransaction txn) {
+        boolean refunded = txn.getStatus() == PaymentTransactionStatus.REFUNDED;
         if (order.getPaymentStatus() == PaymentStatus.UNPAID) {
             order.setPaymentMethod(PaymentMethod.VNPAY);
             order.markOnlinePaid();
-            orderManagementPort.save(order);
         }
+        if (refunded && order.getPaymentStatus() == PaymentStatus.PAID) order.markRefunded();
+        orderManagementPort.save(order);
 
-        OrderPayment payment = orderPaymentPort.findByOrderId(orderId).orElseGet(OrderPayment::new);
-        payment.setOrderId(orderId);
+        OrderPayment payment = orderPaymentPort.findByOrderId(order.getId()).orElseGet(OrderPayment::new);
+        payment.setOrderId(order.getId());
         payment.setPaymentMethod(PaymentMethod.VNPAY);
-        payment.setAmount(order.getTotalAmount());
-        if (payment.getPaymentStatus() != PaymentStatus.PAID) {
-            payment.markPaid(gatewayTxnNo);
-            orderPaymentPort.save(payment);
+        payment.setAmount(BigDecimal.valueOf(txn.getAmount()));
+        if (payment.getPaidAt() == null && txn.getCompletedAt() != null) {
+            payment.setPaidAt(txn.getCompletedAt().atOffset(java.time.ZoneOffset.UTC));
         }
+        payment.setExternalRef(txn.getGatewayTxnNo() != null ? txn.getGatewayTxnNo() : txn.getGatewayTxnRef());
+        payment.setPaymentStatus(order.getPaymentStatus());
+        orderPaymentPort.save(payment);
     }
 
-    private static boolean verifySuccessResponse(String responseCode) {
-        return VNPAY_SUCCESS.equals(responseCode);
+    private Order requireOrder(UUID orderId) {
+        return orderManagementPort.findById(orderId).orElseThrow(() -> new NotFoundException("Order not found"));
     }
 
     private Order requireOwnedOrder(UUID orderId, UUID customerUserId) {
-        Order order = orderManagementPort.findById(orderId)
-                .orElseThrow(() -> new NotFoundException("Order not found"));
+        Order order = requireOrder(orderId);
         if (!order.getCustomerUserId().equals(customerUserId)) {
             throw new ForbiddenException("order does not belong to customer");
         }

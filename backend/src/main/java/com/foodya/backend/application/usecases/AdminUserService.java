@@ -119,12 +119,7 @@ public class AdminUserService implements AdminUserUseCase {
     public void delete(UUID userId, UUID actorId) {
         UserAccount user = requireUser(userId);
 
-        boolean hasCustomerOrders = adminUserPort.hasCustomerOrdersInStatuses(userId, BLOCKING_DELETE_STATUSES);
-        boolean hasMerchantOrders = adminUserPort.hasMerchantOrdersInStatuses(userId, BLOCKING_DELETE_STATUSES);
-        if (hasCustomerOrders || hasMerchantOrders) {
-            throw new ConflictException("soft delete blocked by linked active orders");
-        }
-
+        requireNoOpenObligations(userId);
         user.setDeletedAt(OffsetDateTime.now());
         adminUserPort.save(user);
         auditLogService.securityEvent(actorId.toString(), "ADMIN_USER_DELETE", "USER", userId.toString(), null, "soft-deleted");
@@ -175,6 +170,7 @@ public class AdminUserService implements AdminUserUseCase {
     public AdminUserSummaryView updateUser(UUID userId, com.foodya.backend.application.dto.AdminUserUpdateCommand command, UUID actorId) {
         UserAccount user = requireUser(userId);
 
+        if (user.getRole() != command.role()) requireNoOpenObligations(userId);
         if (!user.getUsername().equals(command.username()) && adminUserPort.findByUsername(command.username()).isPresent()) {
             throw new ConflictException("Username already exists");
         }
@@ -204,6 +200,17 @@ public class AdminUserService implements AdminUserUseCase {
         user.onUpdate();
         adminUserPort.save(user);
         auditLogService.securityEvent(actorId.toString(), "ADMIN_USER_RESET_PASSWORD", "USER", userId.toString(), null, "Password reset");
+    }
+
+    private void requireNoOpenObligations(UUID userId) {
+        if (adminUserPort.hasCustomerOrdersInStatuses(userId, BLOCKING_DELETE_STATUSES)
+                || adminUserPort.hasMerchantOrdersInStatuses(userId, BLOCKING_DELETE_STATUSES)
+                || adminUserPort.hasDriverOrdersInStatuses(userId, BLOCKING_DELETE_STATUSES)) {
+            throw new ConflictException("finish active orders before deleting the user or changing roles");
+        }
+        if (adminUserPort.hasWalletFundsOrOpenWithdrawals(userId)) {
+            throw new ConflictException("resolve wallet funds and open withdrawals before deleting the user or changing roles");
+        }
     }
 
     private UserAccount requireUser(UUID userId) {

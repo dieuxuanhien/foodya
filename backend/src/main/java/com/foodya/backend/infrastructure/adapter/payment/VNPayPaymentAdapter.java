@@ -143,7 +143,9 @@ public class VNPayPaymentAdapter implements PaymentGatewayPort {
         boolean verified = properties.isConfigured() && VNPaySignature.verify(params, properties.getHashSecret());
         String responseCode = params.get("vnp_ResponseCode");
         BigDecimal amount = parseAmount(params.get("vnp_Amount"));
-        boolean success = verified && SUCCESS_CODE.equals(responseCode);
+        String transactionStatus = params.get("vnp_TransactionStatus");
+        boolean success = verified && SUCCESS_CODE.equals(responseCode)
+                && (transactionStatus == null || SUCCESS_CODE.equals(transactionStatus));
         if (!verified) {
             log.warn("VNPAY callback signature verification failed for txnRef {}", params.get("vnp_TxnRef"));
         }

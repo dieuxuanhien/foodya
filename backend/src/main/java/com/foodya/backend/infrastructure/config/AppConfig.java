@@ -8,6 +8,7 @@ import com.foodya.backend.application.ports.in.DriverLifecycleUseCase;
 import com.foodya.backend.application.ports.in.OrderBatchingUseCase;
 import com.foodya.backend.application.ports.in.PaymentUseCase;
 import com.foodya.backend.application.ports.in.SettlementUseCase;
+import com.foodya.backend.application.ports.in.WalletUseCase;
 import com.foodya.backend.application.ports.out.DriverOnlineSessionPort;
 import com.foodya.backend.infrastructure.integration.GoongMapsClient;
 import com.foodya.backend.application.usecases.DriverLifecycleService;
@@ -128,8 +129,9 @@ public class AppConfig {
 			DriverMatchingPort driverMatchingPort,
 			DriverOnlineSessionPort driverOnlineSessionPort,
 			DeliveryRouteQueryPort deliveryRouteQueryPort,
-			OrderClosureService orderClosureService) {
-		return new OrderLifecycleService(orderManagementPort, restaurantPort, deliveryTrackingPointPort, orderEventPublisherPort, userAccountPort, orderTrackingUpdatePublisherPort, paginationPolicy, driverMatchingPort, driverOnlineSessionPort, deliveryRouteQueryPort, orderClosureService);
+			OrderClosureService orderClosureService,
+			WalletUseCase walletUseCase) {
+		return new OrderLifecycleService(orderManagementPort, restaurantPort, deliveryTrackingPointPort, orderEventPublisherPort, userAccountPort, orderTrackingUpdatePublisherPort, paginationPolicy, driverMatchingPort, driverOnlineSessionPort, deliveryRouteQueryPort, orderClosureService, walletUseCase);
 	}
 
 	@Bean
@@ -185,8 +187,11 @@ public class AppConfig {
 			PaginationPolicy paginationPolicy,
 			AuditLogService auditLogService,
 			OrderPaymentPort orderPaymentPort,
+			PaymentTransactionPort payments,
+			GeoPort geo,
 			OrderClosureService orderClosureService,
-			CatalogChangeEventPort catalogChangeEventPort) {
+			CatalogChangeEventPort catalogChangeEventPort,
+			WalletUseCase walletUseCase) {
 		return new AdminGovernanceService(
 				adminRestaurantPort,
 				adminOrderPort,
@@ -198,8 +203,11 @@ public class AppConfig {
 				paginationPolicy,
 				auditLogService,
 				orderPaymentPort,
+				payments,
+				geo,
 				orderClosureService,
-				catalogChangeEventPort
+				catalogChangeEventPort,
+				walletUseCase
 		);
 	}
 
@@ -364,20 +372,30 @@ public class AppConfig {
 			DriverMatchingPort driverMatchingPort,
 			RestaurantPort restaurantPort,
 			DeliveryRouteUseCase deliveryRouteUseCase,
-			OrderClosureService orderClosureService) {
+			OrderClosureService orderClosureService,
+			WalletUseCase walletUseCase) {
 		return new OrderBatchingService(orderManagementPort, driverOnlineSessionPort,
 				distanceMatrixPort, vrpSolverPort, orderBatchPort, geoPort,
 				orderEventPublisherPort, systemParameterPort, driverMatchingPort, restaurantPort,
-				deliveryRouteUseCase, orderClosureService);
+				deliveryRouteUseCase, orderClosureService, walletUseCase);
 	}
 
 	@Bean
 	public SettlementUseCase settlementService(
 			SettlementPort settlementPort,
 			UserAccountPort userAccountPort,
-			AuditLogService auditLogService,
 			PaginationPolicy paginationPolicy) {
-		return new SettlementService(settlementPort, userAccountPort, auditLogService, paginationPolicy);
+		return new SettlementService(settlementPort, userAccountPort, paginationPolicy);
+	}
+
+	@Bean
+	public WalletUseCase walletService(
+			WalletPort walletPort,
+			UserAccountPort userAccountPort,
+			OrderManagementPort orderManagementPort,
+			RestaurantPort restaurantPort,
+			PaymentGatewayPort paymentGatewayPort) {
+		return new WalletService(walletPort, userAccountPort, orderManagementPort, restaurantPort, paymentGatewayPort);
 	}
 
 	@Bean
@@ -389,9 +407,10 @@ public class AppConfig {
 			RestaurantPort restaurantPort,
 			OrderEventPublisherPort orderEventPublisherPort,
 			PaymentUseCase paymentUseCase,
-			SystemParameterPort systemParameterPort) {
+			SystemParameterPort systemParameterPort,
+			WalletUseCase walletUseCase) {
 		return new OrderClosureService(orderManagementPort, orderBatchPort, driverOnlineSessionPort,
-				orderPaymentPort, restaurantPort, orderEventPublisherPort, paymentUseCase, systemParameterPort);
+				orderPaymentPort, restaurantPort, orderEventPublisherPort, paymentUseCase, systemParameterPort, walletUseCase);
 	}
 
 	@Bean
@@ -404,8 +423,9 @@ public class AppConfig {
 			OrderManagementPort orderManagementPort,
 			OrderPaymentPort orderPaymentPort,
 			PaymentTransactionPort paymentTransactionPort,
-			PaymentGatewayPort paymentGatewayPort) {
-		return new PaymentService(orderManagementPort, orderPaymentPort, paymentTransactionPort, paymentGatewayPort);
+			PaymentGatewayPort paymentGatewayPort,
+			WalletPort walletPort) {
+		return new PaymentService(orderManagementPort, orderPaymentPort, paymentTransactionPort, paymentGatewayPort, walletPort);
 	}
 
 	/**

@@ -34,22 +34,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
-/**
- * Settlement of merchant revenue and driver earnings.
- *
- * <p>Money rules (all from amounts snapshotted on each order at checkout):
- * <ul>
- *   <li>Merchant gets {@code subtotal - commission} (commission is {@code finance.commission_rate_percent}, default 15%).</li>
- *   <li>Driver earns {@code deliveryFee - shippingMargin}. For a COD order the driver also holds the full order
- *       total in cash, which is subtracted: a positive result is a PAYOUT to the driver, a negative one a
- *       COLLECTION the driver hands to the platform.</li>
- *   <li>Marking a settlement done moves no money; it records the transfer and excludes those orders from
- *       the next balance.</li>
- * </ul>
- */
+/** Historical settlements remain readable after switching payouts to internal wallets. */
 @RestController
 @Validated
-@Tag(name = "Settlements", description = "Merchant payouts, driver earnings and COD cash collection: balances, Done, history")
+@Tag(name = "Settlements", description = "Read-only history of pre-wallet settlements")
 public class SettlementController {
 
     private final SettlementUseCase settlementUseCase;
@@ -60,27 +48,24 @@ public class SettlementController {
 
     // ------------------------------------------------------------------ admin
 
-    @Operation(summary = "Outstanding balances",
-            description = "Everyone of the given type (MERCHANT or DRIVER) with unsettled completed orders, and the amount "
-                    + "due. direction=PAYOUT means the platform pays them, COLLECTION means they pay the platform.")
+    @Operation(deprecated = true, summary = "Retired settlement workflow",
+            description = "Returns 422. Use internal wallet balances and withdrawal requests.")
     @GetMapping("/api/v1/admin/settlements/pending")
     public ResponseEntity<ApiSuccessResponse<List<SettlementPreview>>> pending(
             @RequestParam String payeeType, HttpServletRequest request) {
         return ok(settlementUseCase.previews(parsePayeeType(payeeType)), request);
     }
 
-    @Operation(summary = "Outstanding balance of one payee",
-            description = "Amount currently due to or from one merchant owner or driver (zero when nothing is outstanding).")
+    @Operation(deprecated = true, summary = "Retired settlement workflow",
+            description = "Returns 422. Use internal wallet balances and withdrawal requests.")
     @GetMapping("/api/v1/admin/settlements/pending/{payeeType}/{payeeUserId}")
     public ResponseEntity<ApiSuccessResponse<SettlementPreview>> pendingOf(
             @PathVariable String payeeType, @PathVariable String payeeUserId, HttpServletRequest request) {
         return ok(settlementUseCase.preview(parsePayeeType(payeeType), parseUuid(payeeUserId, "payeeUserId")), request);
     }
 
-    @Operation(summary = "Mark a payee's balance as done",
-            description = "The Done click. Settles everything outstanding for the payee and records it in history. "
-                    + "Send expectedNetAmount (the amount that was on screen) to be rejected with 409 if the balance moved. "
-                    + "Returns 422 when there is nothing to settle.")
+    @Operation(deprecated = true, summary = "Retired settlement workflow",
+            description = "Returns 422. Use internal wallet balances and withdrawal requests.")
     @PostMapping("/api/v1/admin/settlements/{payeeType}/{payeeUserId}/settle")
     public ResponseEntity<ApiSuccessResponse<SettlementDetailView>> settle(
             @PathVariable String payeeType, @PathVariable String payeeUserId,
@@ -120,8 +105,8 @@ public class SettlementController {
 
     // --------------------------------------------------------------- merchant
 
-    @Operation(summary = "My outstanding payout (merchant)",
-            description = "Revenue not yet paid out to the calling restaurant owner, across all their restaurants.")
+    @Operation(deprecated = true, summary = "Retired settlement workflow",
+            description = "Returns 422. Use internal wallet balances and withdrawal requests.")
     @GetMapping("/api/v1/merchant/settlements/pending")
     public ResponseEntity<ApiSuccessResponse<SettlementPreview>> merchantPending(
             Authentication authentication, HttpServletRequest request) {
@@ -139,9 +124,8 @@ public class SettlementController {
 
     // ----------------------------------------------------------------- driver
 
-    @Operation(summary = "My outstanding balance (driver)",
-            description = "Earnings minus COD cash held. PAYOUT: the platform owes the driver. COLLECTION: the driver owes the "
-                    + "platform the netAmount.")
+    @Operation(deprecated = true, summary = "Retired settlement workflow",
+            description = "Returns 422. Use internal wallet balances and withdrawal requests.")
     @GetMapping("/api/v1/delivery/settlements/pending")
     public ResponseEntity<ApiSuccessResponse<SettlementPreview>> driverPending(
             Authentication authentication, HttpServletRequest request) {
