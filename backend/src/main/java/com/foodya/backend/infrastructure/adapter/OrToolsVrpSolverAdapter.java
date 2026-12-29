@@ -52,7 +52,9 @@ public class OrToolsVrpSolverAdapter implements VrpSolverPort {
         final int transitCbIndex = routing.registerTransitCallback((long fromIndex, long toIndex) -> {
             int fromNode = manager.indexToNode((int) fromIndex);
             int toNode = manager.indexToNode((int) toIndex);
-            long transitTime = problem.timeMatrix()[fromNode][toNode];
+            // The last delivery ends the shift for this route. The driver need not
+            // travel back to their original GPS location.
+            long transitTime = routing.isEnd(toIndex) ? 0L : problem.timeMatrix()[fromNode][toNode];
             // Add service time at the 'from' node
             Long serviceTime = problem.serviceTimes().getOrDefault(fromNode, 0L);
             return transitTime + serviceTime;
@@ -63,7 +65,7 @@ public class OrToolsVrpSolverAdapter implements VrpSolverPort {
         routing.addDimension(transitCbIndex,
                 1800,                    // max slack (wait time): 30 min
                 problem.maxRouteTime(),  // max total route time
-                false,                   // don't force start cumul to zero
+                true,                    // windows and ETAs are relative to dispatch
                 "Time");
         RoutingDimension timeDim = routing.getMutableDimension("Time");
 
@@ -107,15 +109,20 @@ public class OrToolsVrpSolverAdapter implements VrpSolverPort {
         routing.addDimensionWithVehicleCapacity(
                 demandCbIndex, 0, capacities, true, "Capacity");
 
-        // 6. Allow dropping nodes (penalty-based) for infeasible orders
-        long penalty = 100_000L;
+        // Every assigned order reserves a session slot until completion, even if pickups
+        // and drop-offs alternate and the physical load never exceeds one.
+        int pickupCb = routing.registerUnaryTransitCallback(
+                index -> Math.max(0, demands[manager.indexToNode(index)]));
+        routing.addDimensionWithVehicleCapacity(pickupCb, 0, capacities, true, "AssignedOrders");
+
+        // Visit both stops or neither. Charge the penalty once per unserved order.
         for (VrpOrder order : problem.orders()) {
-            routing.addDisjunction(
-                    new long[]{
-                            manager.nodeToIndex(order.pickupNodeIndex()),
-                            manager.nodeToIndex(order.deliveryNodeIndex())
-                    },
-                    penalty);
+            long pickup = manager.nodeToIndex(order.pickupNodeIndex());
+            long delivery = manager.nodeToIndex(order.deliveryNodeIndex());
+            routing.addDisjunction(new long[]{pickup}, 100_000L);
+            routing.addDisjunction(new long[]{delivery}, 0L);
+            routing.solver().addConstraint(routing.solver().makeEquality(
+                    routing.activeVar(pickup), routing.activeVar(delivery)));
         }
 
         // 7. Search parameters
@@ -161,7 +168,6 @@ public class OrToolsVrpSolverAdapter implements VrpSolverPort {
         for (int v = 0; v < problem.drivers().size(); v++) {
             List<VrpRouteStop> stops = new ArrayList<>();
             long routeDistance = 0;
-            long routeDuration = 0;
 
             long index = routing.start(v);
             while (!routing.isEnd(index)) {
@@ -171,7 +177,7 @@ public class OrToolsVrpSolverAdapter implements VrpSolverPort {
                 // Skip depot nodes
                 if (pickupNodeToOrder.containsKey(nodeIdx)) {
                     UUID orderId = pickupNodeToOrder.get(nodeIdx);
-                    long arrivalTime = solution.value(
+                    long arrivalTime = solution.min(
                             routing.getMutableDimension("Time").cumulVar(index));
                     VrpOrder vrpOrder = problem.orders().stream()
                             .filter(o -> o.orderId().equals(orderId))
@@ -183,7 +189,7 @@ public class OrToolsVrpSolverAdapter implements VrpSolverPort {
                             vrpOrder != null ? vrpOrder.pickupServiceTime() : 300));
                 } else if (deliveryNodeToOrder.containsKey(nodeIdx)) {
                     UUID orderId = deliveryNodeToOrder.get(nodeIdx);
-                    long arrivalTime = solution.value(
+                    long arrivalTime = solution.min(
                             routing.getMutableDimension("Time").cumulVar(index));
                     VrpOrder vrpOrder = problem.orders().stream()
                             .filter(o -> o.orderId().equals(orderId))
@@ -197,13 +203,15 @@ public class OrToolsVrpSolverAdapter implements VrpSolverPort {
 
                 int fromNode = manager.indexToNode((int) index);
                 int toNode = manager.indexToNode((int) nextIndex);
-                routeDistance += problem.distanceMatrix()[fromNode][toNode];
-                routeDuration += problem.timeMatrix()[fromNode][toNode];
+                if (!routing.isEnd(nextIndex)) {
+                    routeDistance += problem.distanceMatrix()[fromNode][toNode];
+                }
 
                 index = nextIndex;
             }
 
             if (!stops.isEmpty()) {
+                long routeDuration = solution.min(routing.getMutableDimension("Time").cumulVar(index));
                 VrpDriver driver = problem.drivers().get(v);
                 routes.add(new VrpRoute(
                         driver.driverUserId(), driver.sessionId(),

@@ -111,6 +111,26 @@ class CustomerAiChatIntegrationTests {
     }
 
     @Test
+    void recommendationQueryKeepsOnlyEligiblePricesAndTheAvailableComparisonItem() {
+        Restaurant shop = seedRestaurant(seedUser("ai-scope", UserRole.MERCHANT), "Local");
+        MenuCategory category = seedCategory(shop, "Main", 1);
+        MenuItem anchor = seedMenuItem(shop, category, "Anchor", new BigDecimal("85000"), true);
+        MenuItem cheap = seedMenuItem(shop, category, "Affordable", new BigDecimal("55000"), true);
+        seedMenuItem(shop, category, "Expensive", new BigDecimal("95000"), true);
+        seedMenuItem(shop, category, "Hidden", new BigDecimal("51000"), false);
+        Restaurant other = seedRestaurant(seedUser("ai-other", UserRole.MERCHANT), "Other");
+        seedMenuItem(other, seedCategory(other, "Other", 1), "Elsewhere", new BigDecimal("52000"), true);
+
+        var shops = java.util.List.of(shop.getId());
+        org.assertj.core.api.Assertions.assertThat(menuItemRepository.findRecommendationItems(
+                shops, null, new BigDecimal("55000"), anchor.getId()))
+                .extracting("id").containsExactlyInAnyOrder(cheap.getId(), anchor.getId());
+        org.assertj.core.api.Assertions.assertThat(menuItemRepository.findRecommendationItems(
+                shops, new BigDecimal("85000"), new BigDecimal("90000"), null))
+                .extracting("id").containsExactly(anchor.getId());
+    }
+
+    @Test
     void createChatReturnsInternalAvailableRecommendations() throws Exception {
         UserAccount customer = seedUser("ai-customer-1", UserRole.CUSTOMER);
         UserAccount merchant = seedUser("ai-merchant-1", UserRole.MERCHANT);

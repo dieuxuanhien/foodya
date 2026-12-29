@@ -12,6 +12,7 @@ import com.foodya.backend.application.exception.NotFoundException;
 import com.foodya.backend.application.exception.ValidationException;
 import com.foodya.backend.application.ports.in.AdminGovernanceUseCase;
 import com.foodya.backend.application.ports.in.WalletUseCase;
+import com.foodya.backend.application.ports.in.OrderBatchingUseCase;
 import com.foodya.backend.application.ports.out.AdminMenuItemPort;
 import com.foodya.backend.application.ports.out.AdminOrderPort;
 import com.foodya.backend.application.ports.out.AdminRestaurantPort;
@@ -67,6 +68,7 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
     private final OrderClosureService orderClosureService;
     private final CatalogChangeEventPort catalogChangeEventPort;
     private final WalletUseCase walletUseCase;
+    private final OrderBatchingUseCase batching;
 
     public AdminGovernanceService(AdminRestaurantPort adminRestaurantPort,
                                   AdminOrderPort adminOrderPort,
@@ -82,7 +84,8 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
                                   GeoPort geo,
                                   OrderClosureService orderClosureService,
                                   CatalogChangeEventPort catalogChangeEventPort,
-                                  WalletUseCase walletUseCase) {
+                                  WalletUseCase walletUseCase,
+                                  OrderBatchingUseCase batching) {
         this.adminRestaurantPort = adminRestaurantPort;
         this.adminOrderPort = adminOrderPort;
         this.adminMenuItemPort = adminMenuItemPort;
@@ -98,6 +101,7 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
         this.orderClosureService = orderClosureService;
         this.catalogChangeEventPort = catalogChangeEventPort;
         this.walletUseCase = walletUseCase;
+        this.batching = batching;
     }
 
     public PaginatedResult<RestaurantData> listRestaurants(String keyword, RestaurantStatus status, Integer page, Integer size) {
@@ -345,26 +349,40 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
         if (targetStatus == OrderStatus.ASSIGNED && order.getDriverUserId() == null) {
             throw new ValidationException("order has no assigned driver", Map.of("driver", "run a dispatch cycle first"));
         }
-        if (!isValidTransition(current, targetStatus)) {
+        if (!Order.isValidAdminTransition(current, targetStatus)) {
             throw new ValidationException(
                     "invalid admin status transition",
-                    Map.of("status", "must follow BR18 transition model")
+                    Map.of("status", "cannot move from " + current + " to " + targetStatus)
             );
         }
 
         UUID batchId = order.getBatchId();
         UUID driverUserId = order.getDriverUserId();
-        if (targetStatus == OrderStatus.DELIVERING) {
-            if (driverUserId == null) throw new ValidationException("order has no assigned driver", Map.of("driver", "assign a driver before pickup"));
-            walletUseCase.fundCodPickup(orderId, driverUserId);
-        }
-        order.adminTransitionTo(targetStatus);
-        orderClosureService.settleCodPayment(order, targetStatus);
-        Order saved = adminOrderPort.save(order);
-        if (targetStatus == OrderStatus.CANCELLED || targetStatus == OrderStatus.FAILED) {
-            orderClosureService.onClosed(saved, batchId, driverUserId, "admin", "admin override");
-        } else if (targetStatus == OrderStatus.SUCCESS) {
-            orderClosureService.onDelivered(driverUserId, saved.getId());
+        Order saved;
+        if (batchId != null && (targetStatus == OrderStatus.DELIVERING || targetStatus == OrderStatus.SUCCESS)) {
+            if (driverUserId == null) {
+                throw new ValidationException("batch has no assigned driver", Map.of("driver", "dispatch required"));
+            }
+            // Admin overrides must advance the same stop and wallet as a driver action.
+            if (targetStatus == OrderStatus.DELIVERING) {
+                batching.markPickupComplete(batchId, orderId, driverUserId);
+            } else {
+                batching.markDeliveryComplete(batchId, orderId, driverUserId);
+            }
+            saved = requireOrder(orderId);
+        } else {
+            if (targetStatus == OrderStatus.DELIVERING) {
+                if (driverUserId == null) throw new ValidationException("order has no assigned driver", Map.of("driver", "assign a driver before pickup"));
+                walletUseCase.fundCodPickup(orderId, driverUserId);
+            }
+            order.adminTransitionTo(targetStatus);
+            orderClosureService.settleCodPayment(order, targetStatus);
+            saved = adminOrderPort.save(order);
+            if (targetStatus == OrderStatus.CANCELLED || targetStatus == OrderStatus.FAILED) {
+                orderClosureService.onClosed(saved, batchId, driverUserId, "admin", "admin override");
+            } else if (targetStatus == OrderStatus.SUCCESS) {
+                orderClosureService.onDelivered(driverUserId, saved.getId());
+            }
         }
         auditLogService.securityEvent(
                 actorId.toString(),
@@ -475,19 +493,6 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
                 .orElseThrow(() -> new NotFoundException("order not found"));
     }
 
-    private static boolean isValidTransition(OrderStatus current, OrderStatus target) {
-        return switch (current) {
-            case PENDING -> target == OrderStatus.ACCEPTED || target == OrderStatus.CANCELLED || target == OrderStatus.FAILED;
-            case ACCEPTED -> target == OrderStatus.ASSIGNED || target == OrderStatus.CANCELLED || target == OrderStatus.FAILED;
-            case ASSIGNED -> target == OrderStatus.PREPARING
-                    || target == OrderStatus.CANCELLED
-                    || target == OrderStatus.FAILED;
-            case PREPARING -> target == OrderStatus.DELIVERING || target == OrderStatus.CANCELLED || target == OrderStatus.FAILED;
-            case DELIVERING -> target == OrderStatus.SUCCESS || target == OrderStatus.FAILED;
-            case SUCCESS, CANCELLED, FAILED -> false;
-        };
-    }
-
     private RestaurantData toRestaurantData(Restaurant restaurant) {
         RestaurantData model = new RestaurantData();
         model.setId(restaurant.getId());
@@ -524,6 +529,8 @@ public class AdminGovernanceService implements AdminGovernanceUseCase {
         OrderData model = new OrderData();
         model.setId(order.getId());
         model.setOrderCode(order.getOrderCode());
+        model.setDriverUserId(order.getDriverUserId());
+        model.setBatchId(order.getBatchId());
         model.setCustomerUserId(order.getCustomerUserId());
         model.setIdempotencyKey(order.getIdempotencyKey());
         model.setRestaurantId(order.getRestaurantId());

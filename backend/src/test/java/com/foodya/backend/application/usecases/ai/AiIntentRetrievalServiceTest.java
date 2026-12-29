@@ -30,6 +30,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -216,7 +217,7 @@ class AiIntentRetrievalServiceTest {
     void vectorSearchCarriesTheAllergenConstraintIntoTheDatabaseQuery() {
         Restaurant restaurant = activeRestaurant("Allergy Vector Kitchen", "10.7700000", "106.7000000");
         MenuItem item = availableItem(restaurant, "Pad Thai", "60000", metadata("peanut"));
-        givenActiveCatalog(restaurant, item);
+        givenActiveCatalog(restaurant, item, availableItem(restaurant, "Steamed Rice", "20000", metadata("gluten")));
         when(aiCatalogVectorPort.isReady()).thenReturn(true);
         when(aiEmbeddingPort.embedText(anyString(), org.mockito.ArgumentMatchers.eq(AiEmbeddingTaskType.QUERY)))
                 .thenReturn(List.of(1.0));
@@ -233,6 +234,18 @@ class AiIntentRetrievalServiceTest {
         org.mockito.Mockito.verify(aiCatalogVectorPort, org.mockito.Mockito.atLeastOnce()).search(captor.capture());
         assertThat(captor.getAllValues()).allSatisfy(query ->
                 assertThat(query.excludedAllergens()).contains("peanut", "peanuts"));
+    }
+
+    @Test
+    void allItemsFailingAllergenChecksStopsBeforeEmbedding() {
+        Restaurant shop = activeRestaurant("Allergy Kitchen", "10.77", "106.70");
+        givenActiveCatalog(shop, availableItem(shop, "Pad Thai", "60000", metadata("peanut")),
+                availableItem(shop, "Mystery Dish", "60000", null));
+        String prompt = "di ung dau phong";
+        var query = new AiRetrievalQuery(prompt, "none", service.parseIntent(prompt),
+                null, null, AllergenConstraint.detect(prompt));
+        assertThat(service.retrieve(query).recommendations()).isEmpty();
+        org.mockito.Mockito.verifyNoInteractions(aiEmbeddingPort, aiCatalogVectorPort);
     }
 
     @Test
@@ -414,6 +427,33 @@ class AiIntentRetrievalServiceTest {
     }
 
     @Test
+    void comparesWithExplicitPreviousChoiceAndRejectsMissingPositionsWithoutEmbedding() {
+        Restaurant shop = activeRestaurant("Open", "10.77", "106.70");
+        MenuItem first = availableItem(shop, "Phở tái", "40000");
+        MenuItem second = availableItem(shop, "Phở bò", "70000");
+        MenuItem other = availableItem(shop, "Phở gà", "65000");
+        givenActiveCatalog(shop, first, second, other);
+        var previous = new com.foodya.backend.application.dto.AiPreviousTurn(
+                "phở", List.of(first.getId(), second.getId()));
+        for (String prompt : List.of("Cho món rẻ hơn món thứ hai", "rẻ hơn món số 2")) {
+            var result = service.retrieve(new AiRetrievalQuery(prompt, "none", service.parseIntent(prompt),
+                    null, null, Set.of(), 5, previous));
+            assertThat(result.recommendations()).extracting(AiRecommendationItemView::menuItemId)
+                    .contains(other.getId()).doesNotContain(second.getId());
+        }
+        String limited = "rẻ hơn món số 2, dưới 60k";
+        var withinBudget = service.retrieve(new AiRetrievalQuery(limited, "none", service.parseIntent(limited),
+                null, null, Set.of(), 5, previous));
+        assertThat(withinBudget.recommendations()).extracting(AiRecommendationItemView::menuItemId)
+                .containsExactly(first.getId());
+        org.mockito.Mockito.clearInvocations(aiEmbeddingPort);
+        String missing = "rẻ hơn món số 3";
+        assertThat(service.retrieve(new AiRetrievalQuery(missing, "none", service.parseIntent(missing),
+                null, null, java.util.Set.of(), 5, previous)).recommendations()).isEmpty();
+        org.mockito.Mockito.verifyNoInteractions(aiEmbeddingPort);
+    }
+
+    @Test
     void phoIsNotCheeseAndAClosedShopIsNeverEligible() {
         Restaurant open = activeRestaurant("Open", "10.77", "106.70");
         Restaurant closed = activeRestaurant("Closed", "10.77", "106.70");
@@ -426,7 +466,9 @@ class AiIntentRetrievalServiceTest {
                 service.parseIntent(prompt), null, null));
         assertThat(result.recommendations()).extracting(AiRecommendationItemView::restaurantId)
                 .containsExactly(open.getId());
-        org.mockito.Mockito.verify(menuItemPort).findByActiveTrueAndAvailableTrueAndDeletedAtIsNull();
+        org.mockito.Mockito.verify(menuItemPort).findRecommendationItems(
+                org.mockito.ArgumentMatchers.eq(java.util.Set.of(open.getId())), org.mockito.ArgumentMatchers.isNull(),
+                org.mockito.ArgumentMatchers.eq(new BigDecimal("75000")), org.mockito.ArgumentMatchers.isNull());
     }
 
     @Test
@@ -484,7 +526,7 @@ class AiIntentRetrievalServiceTest {
             }
         }
         when(restaurantPort.findAll()).thenReturn(restaurants);
-        when(menuItemPort.findByActiveTrueAndAvailableTrueAndDeletedAtIsNull()).thenReturn(items);
+        when(menuItemPort.findRecommendationItems(any(), any(), any(), any())).thenReturn(items);
     }
 
     private Restaurant activeRestaurant(String name, String lat, String lng) {

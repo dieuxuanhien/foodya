@@ -75,6 +75,10 @@ public class OrderClosureService {
     public boolean cancel(UUID orderId, String actor, String reason) {
         Order order = orderManagementPort.findById(orderId)
                 .orElseThrow(() -> new NotFoundException("Order not found"));
+        return cancelCurrent(order, actor, reason);
+    }
+
+    private boolean cancelCurrent(Order order, String actor, String reason) {
         try {
             order.cancelBySystem(reason);
         } catch (IllegalStateException ex) {
@@ -124,7 +128,7 @@ public class OrderClosureService {
         releaseDriverSlot(driverUserId, orderId);
     }
 
-    /** Call after a non-batch delivery completed: the driver can take another order. */
+    /** Call after a delivery completed: the driver can take another order. */
     public void onDelivered(UUID driverUserId, UUID orderId) {
         if (driverUserId != null) walletUseCase.creditDriverEarningOnDelivery(orderId, driverUserId);
         releaseDriverSlot(driverUserId, orderId);
@@ -175,6 +179,7 @@ public class OrderClosureService {
         int cancelled = 0;
         cancelled += cancelStale(OrderStatus.PENDING, merchantTimeout, "merchant", "restaurant did not respond in time");
         cancelled += cancelStale(OrderStatus.ACCEPTED, assignmentTimeout, "system", "no driver was available in time");
+        cancelled += cancelStale(OrderStatus.PREPARING, assignmentTimeout, "system", "no driver was available in time");
         return cancelled;
     }
 
@@ -186,8 +191,14 @@ public class OrderClosureService {
         int cancelled = 0;
         for (Order order : orderManagementPort.findStaleByStatus(status, cutoff)) {
             try {
-                cancel(order.getId(), actor, reason);
-                cancelled++;
+                boolean expired = orderManagementPort.withOrderLock(order.getId(), () -> {
+                    Order current = orderManagementPort.findById(order.getId()).orElse(null);
+                    if (current == null || current.getStatus() != status) return false;
+                    if (status != OrderStatus.PENDING && !current.isAwaitingDriver()) return false;
+                    cancelCurrent(current, actor, reason);
+                    return true;
+                });
+                if (expired) cancelled++;
             } catch (RuntimeException ex) {
                 log.warn("Could not cancel timed-out order {}", order.getOrderCode(), ex);
             }

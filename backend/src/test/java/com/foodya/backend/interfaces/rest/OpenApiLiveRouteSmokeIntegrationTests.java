@@ -239,7 +239,7 @@ class OpenApiLiveRouteSmokeIntegrationTests {
             case "POST /api/v1/admin/wallet-withdrawals/{id}/begin-transfer" -> assertNot5xx(request("POST",
                     "/api/v1/admin/wallet-withdrawals/" + randomId + "/begin-transfer", auth.adminAccess, null));
             case "POST /api/v1/admin/wallet-withdrawals/{id}/pay" -> assertNot5xx(request("POST",
-                    "/api/v1/admin/wallet-withdrawals/" + randomId + "/pay", auth.adminAccess, "{\"bankTransactionId\":\"smoke\"}"));
+                    "/api/v1/admin/wallet-withdrawals/" + randomId + "/pay", auth.adminAccess, "{\"bankTransactionId\":\"smoke\",\"amount\":10000,\"bankCode\":\"TEST\",\"accountNumber\":\"001122\",\"accountName\":\"Test recipient\"}"));
             case "POST /api/v1/admin/wallet-withdrawals/{id}/reject" -> assertNot5xx(request("POST",
                     "/api/v1/admin/wallet-withdrawals/" + randomId + "/reject", auth.adminAccess, "{\"reason\":\"smoke\"}"));
             case "GET /api/v1/admin/orders/{id}" -> assertNot5xx(request("GET",

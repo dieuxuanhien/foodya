@@ -130,8 +130,9 @@ public class AppConfig {
 			DriverOnlineSessionPort driverOnlineSessionPort,
 			DeliveryRouteQueryPort deliveryRouteQueryPort,
 			OrderClosureService orderClosureService,
-			WalletUseCase walletUseCase) {
-		return new OrderLifecycleService(orderManagementPort, restaurantPort, deliveryTrackingPointPort, orderEventPublisherPort, userAccountPort, orderTrackingUpdatePublisherPort, paginationPolicy, driverMatchingPort, driverOnlineSessionPort, deliveryRouteQueryPort, orderClosureService, walletUseCase);
+			WalletUseCase walletUseCase,
+			OrderBatchingUseCase batching) {
+		return new OrderLifecycleService(orderManagementPort, restaurantPort, deliveryTrackingPointPort, orderEventPublisherPort, userAccountPort, orderTrackingUpdatePublisherPort, paginationPolicy, driverMatchingPort, driverOnlineSessionPort, deliveryRouteQueryPort, orderClosureService, walletUseCase, batching);
 	}
 
 	@Bean
@@ -192,7 +193,8 @@ public class AppConfig {
 			GeoPort geo,
 			OrderClosureService orderClosureService,
 			CatalogChangeEventPort catalogChangeEventPort,
-			WalletUseCase walletUseCase) {
+			WalletUseCase walletUseCase,
+			OrderBatchingUseCase batching) {
 		return new AdminGovernanceService(
 				adminRestaurantPort,
 				adminOrderPort,
@@ -208,7 +210,8 @@ public class AppConfig {
 				geo,
 				orderClosureService,
 				catalogChangeEventPort,
-				walletUseCase
+				walletUseCase,
+				batching
 		);
 	}
 

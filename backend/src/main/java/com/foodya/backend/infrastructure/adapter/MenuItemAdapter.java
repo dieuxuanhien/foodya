@@ -9,6 +9,8 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
 
+import java.math.BigDecimal;
+import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -60,6 +62,14 @@ public class MenuItemAdapter implements MenuItemPort {
                 result.getTotalElements(),
                 result.getTotalPages()
         );
+    }
+
+    @Override
+    public List<MenuItem> findRecommendationItems(Collection<UUID> restaurantIds, BigDecimal minPrice,
+                                                  BigDecimal maxPrice, UUID anchorId) {
+        if (restaurantIds.isEmpty()) return List.of();
+        return repository.findRecommendationItems(restaurantIds, minPrice, maxPrice, anchorId)
+                .stream().map(mapper::toDomain).toList();
     }
 
     @Override

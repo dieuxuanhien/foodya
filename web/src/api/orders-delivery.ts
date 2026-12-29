@@ -9,6 +9,8 @@ export interface Batch {
   createdAt: string;
   startedAt?: string;
   completedAt?: string;
+  pickupSequence?: string | null;
+  deliverySequence?: string | null;
   items: {
     id: string;
     orderId: string;

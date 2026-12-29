@@ -4,6 +4,8 @@ import type { PageMeta } from './users';
 export interface Order {
   orderId: string;
   orderCode: string;
+  driverUserId?: string | null;
+  batchId?: string | null;
   status: string;
   paymentStatus: string;
   totalAmount: number;

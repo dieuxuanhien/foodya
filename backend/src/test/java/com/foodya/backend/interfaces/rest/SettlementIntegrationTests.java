@@ -165,9 +165,29 @@ class SettlementIntegrationTests {
         String url = "/api/v1/admin/wallet-withdrawals/" + id;
         mockMvc.perform(post(url + "/begin-transfer").header("Authorization", auth))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("PROCESSING"));
+        String receipt = """
+                {"bankTransactionId":"TRANSFER-001","bankCode":"test","accountName":"TEST  RECIPIENT",
+                 "accountNumber":"001122","amount":10000}
+                """;
+        mockMvc.perform(post(url + "/pay").header("Authorization", auth)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"bankTransactionId\":\"TRANSFER-001\"}"))
+                .andExpect(status().is4xxClientError());
+        for (String bad : java.util.List.of(receipt.replace("001122", "1122"), receipt.replace("10000", "11000"),
+                receipt.replace("RECIPIENT", "OTHER"), receipt.replace("test", "OTHER"))) {
+            mockMvc.perform(post(url + "/pay").header("Authorization", auth)
+                            .contentType(MediaType.APPLICATION_JSON).content(bad))
+                    .andExpect(status().isConflict());
+        }
+        mockMvc.perform(post(url + "/reject").header("Authorization", auth)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"unknown outcome\"}"))
+                .andExpect(status().isConflict());
+        balance(customer, "CUSTOMER", "105000");
+        mockMvc.perform(get("/api/v1/customer/wallet/withdrawals").header("Authorization", "Bearer " + token(customer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].status").value("PROCESSING"))
+                .andExpect(jsonPath("$.data[0].receiptId").isEmpty());
         for (int i = 0; i < 2; i++) {
             mockMvc.perform(post(url + "/pay").header("Authorization", auth)
-                            .contentType(MediaType.APPLICATION_JSON).content("{\"bankTransactionId\":\"TRANSFER-001\"}"))
+                            .contentType(MediaType.APPLICATION_JSON).content(receipt))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("PAID"))
                     .andExpect(jsonPath("$.data.receiptId").isNotEmpty())
                     .andExpect(jsonPath("$.data.ownerUserId").value(customer.getId().toString()))
@@ -180,6 +200,21 @@ class SettlementIntegrationTests {
         mockMvc.perform(post("/api/v1/admin/wallet-withdrawals/{id}/reject", merchantRequest)
                         .header("Authorization", auth).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"reason\":\"unknown account\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("REJECTED"));
+        balance(merchant, "MERCHANT", "85000");
+
+        // The bank reference belongs to the customer transfer. A second request stays
+        // reserved until the operator establishes that this transfer was never made.
+        String second = "/api/v1/admin/wallet-withdrawals/" + withdraw(merchant, "merchant", "merchant-2");
+        mockMvc.perform(post(second + "/begin-transfer").header("Authorization", auth))
+                .andExpect(status().isOk());
+        mockMvc.perform(post(second + "/pay").header("Authorization", auth)
+                        .contentType(MediaType.APPLICATION_JSON).content(receipt))
+                .andExpect(status().isConflict());
+        balance(merchant, "MERCHANT", "75000");
+        mockMvc.perform(post(second + "/reject").header("Authorization", auth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"bank confirmed no payment\",\"noTransferConfirmed\":true}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("REJECTED"));
         balance(merchant, "MERCHANT", "85000");
         String driverRequest = withdraw(driver, "delivery", "driver-1");

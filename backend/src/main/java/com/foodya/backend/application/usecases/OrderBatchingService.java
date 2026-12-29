@@ -1,5 +1,6 @@
 package com.foodya.backend.application.usecases;
 
+import com.foodya.backend.application.dto.BatchStopView;
 import com.foodya.backend.application.event.OrderNotificationEvent;
 import com.foodya.backend.application.exception.ForbiddenException;
 import com.foodya.backend.application.exception.ValidationException;
@@ -10,16 +11,12 @@ import com.foodya.backend.application.ports.in.WalletUseCase;
 import com.foodya.backend.application.ports.out.*;
 import com.foodya.backend.domain.entities.*;
 import com.foodya.backend.domain.value_objects.*;
-import com.foodya.backend.domain.value_objects.RouteWaypoint;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.OffsetDateTime;
 import java.util.*;
-import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
@@ -39,7 +36,6 @@ public class OrderBatchingService implements OrderBatchingUseCase {
     private static final long DEFAULT_SOLVER_TIME_LIMIT = 3000;    // 3s
     private static final double DEFAULT_SEARCH_RADIUS_KM = 10.0;
     private static final int DEFAULT_MAX_BATCH_SIZE = 4;
-    private static final long DEFAULT_MAX_DETOUR_MINUTES = 15;
 
     // Guards against overlapping batch cycles within a single JVM. @Scheduled
     // uses fixedDelay (serialized) so this is defense-in-depth; cross-instance
@@ -156,23 +152,45 @@ public class OrderBatchingService implements OrderBatchingUseCase {
         // 2. Collect available drivers — expand a k-ring around every eligible
         //    restaurant so drivers near (not just inside) the restaurant cell are found.
         double searchRadius = getConfigDouble("batching.search_radius_km", DEFAULT_SEARCH_RADIUS_KM);
-        Set<String> searchCells = collectSearchCells(eligibleOrders, searchRadius);
+        Map<UUID, LatLng> pickupsByRestaurant = new HashMap<>();
+        for (Order order : eligibleOrders) {
+            UUID id = order.getRestaurantId();
+            if (!pickupsByRestaurant.containsKey(id)) {
+                restaurantPort.findById(id).filter(r -> r.getLatitude() != null && r.getLongitude() != null)
+                        .ifPresent(r -> pickupsByRestaurant.put(id, new LatLng(
+                                r.getLatitude().doubleValue(), r.getLongitude().doubleValue())));
+            }
+        }
+        eligibleOrders.removeIf(order -> !pickupsByRestaurant.containsKey(order.getRestaurantId())
+                || order.getDeliveryLatitude() == null || order.getDeliveryLongitude() == null);
+        if (eligibleOrders.size() <= 1) {
+            if (!eligibleOrders.isEmpty() && trySingleAssign(eligibleOrders.getFirst())) singleAssigned++;
+            return new BatchCycleResult(0, 0, singleAssigned, 0, 0);
+        }
+        Set<String> searchCells = new HashSet<>();
+        for (LatLng point : pickupsByRestaurant.values()) {
+            searchCells.addAll(geoPort.h3KRingRes9(point.lat(), point.lng(), searchRadius));
+        }
 
         List<DriverOnlineSession> drivers = driverOnlineSessionPort
                 .findOnlineDriversInH3Cells(searchCells)
                 .stream()
                 .filter(DriverOnlineSession::canAcceptOrder)
+                .filter(s -> s.getCurrentLat() != null && s.getCurrentLng() != null)
                 .toList();
 
         if (drivers.isEmpty()) {
             log.warn("No available drivers for {} eligible orders", eligibleOrders.size());
-            return BatchCycleResult.noDrivers();
+            for (Order order : eligibleOrders) {
+                if (trySingleAssign(order)) singleAssigned++;
+            }
+            return new BatchCycleResult(0, 0, singleAssigned, 0, 0);
         }
 
         // Cap the problem size so the solver stays bounded: at most
         // max_batch_size orders per driver this cycle. Overflow is deferred to the
         // next cycle (or single-assigned once it becomes urgent).
-        int maxBatchSize = (int) getConfigLong("batching.max_batch_size", DEFAULT_MAX_BATCH_SIZE);
+        int maxBatchSize = Math.max(1, (int) getConfigLong("batching.max_batch_size", DEFAULT_MAX_BATCH_SIZE));
         int maxOrdersThisCycle = Math.max(maxBatchSize, maxBatchSize * drivers.size());
         List<Order> overflowOrders = new ArrayList<>();
         if (eligibleOrders.size() > maxOrdersThisCycle) {
@@ -183,7 +201,15 @@ public class OrderBatchingService implements OrderBatchingUseCase {
         }
 
         // 3. Build location list and distance matrix
-        List<LatLng> locations = buildLocationList(drivers, eligibleOrders);
+        List<LatLng> locations = new ArrayList<>();
+        for (DriverOnlineSession driver : drivers) {
+            locations.add(new LatLng(driver.getCurrentLat(), driver.getCurrentLng()));
+        }
+        for (Order order : eligibleOrders) {
+            locations.add(pickupsByRestaurant.get(order.getRestaurantId()));
+            locations.add(new LatLng(order.getDeliveryLatitude().doubleValue(),
+                    order.getDeliveryLongitude().doubleValue()));
+        }
         DistanceMatrixResult matrix;
         try {
             matrix = distanceMatrixPort.getFullMatrix(locations, "bike");
@@ -196,7 +222,7 @@ public class OrderBatchingService implements OrderBatchingUseCase {
         }
 
         // 4. Build VRP problem
-        VrpProblem problem = buildVrpProblem(matrix, eligibleOrders, drivers, locations);
+        VrpProblem problem = buildVrpProblem(matrix, eligibleOrders, drivers, maxBatchSize);
 
         // 5. Solve
         Optional<VrpSolution> solution;
@@ -224,125 +250,47 @@ public class OrderBatchingService implements OrderBatchingUseCase {
         int ordersAssigned = 0;
         Set<UUID> assignedOrderIds = new HashSet<>();
 
+        Map<UUID, VrpOrder> candidates = problem.orders().stream()
+                .collect(Collectors.toMap(VrpOrder::orderId, order -> order));
         for (VrpRoute route : sol.routes()) {
-            if (route.stops().isEmpty()) continue;
-
-            // Separate pickup and delivery stops, preserving solver route order
-            List<VrpRouteStop> pickups = route.stops().stream()
-                    .filter(s -> s.type() == VrpRouteStop.StopType.PICKUP)
-                    .toList();
-            List<VrpRouteStop> deliveries = route.stops().stream()
-                    .filter(s -> s.type() == VrpRouteStop.StopType.DELIVERY)
-                    .toList();
-
-            if (pickups.isEmpty()) continue;
-
-            // Precompute position-by-order maps once per route
-            Map<UUID, Integer> pickupIndexByOrder = new HashMap<>();
-            for (int i = 0; i < pickups.size(); i++) {
-                pickupIndexByOrder.put(pickups.get(i).orderId(), i);
-            }
-            Map<UUID, VrpRouteStop> deliveryByOrder = new HashMap<>();
-            Map<UUID, Integer> deliveryIndexByOrder = new HashMap<>();
-            for (int i = 0; i < deliveries.size(); i++) {
-                deliveryByOrder.put(deliveries.get(i).orderId(), deliveries.get(i));
-                deliveryIndexByOrder.put(deliveries.get(i).orderId(), i);
-            }
-
-            // Build JSON sequences
-            String pickupJson = buildSequenceJson(pickups);
-            String deliveryJson = buildSequenceJson(deliveries);
-            String solverMeta = String.format(
-                    "{\"solver_time_ms\":%d,\"objective_value\":%d,\"num_orders\":%d}",
-                    sol.solverTimeMs(), sol.objectiveValue(), pickups.size());
-
-            OrderBatch batch = OrderBatch.create(
-                    route.driverUserId(), route.sessionId(),
-                    pickupJson, deliveryJson,
-                    (int) route.routeDistanceMeters(), (int) route.routeDurationSeconds(),
-                    solverMeta);
-            batch = orderBatchPort.save(batch);
-
-            // Create batch items and assign orders
-            Instant batchCreatedAt = batch.getCreatedAt();
-            int batchOrderCount = 0;
-            for (VrpRouteStop pickup : pickups) {
-                UUID orderId = pickup.orderId();
-                VrpRouteStop delivery = deliveryByOrder.get(orderId);
-                Integer pickupIdx = pickupIndexByOrder.get(orderId);
-                Integer deliveryIdx = deliveryIndexByOrder.get(orderId);
-
-                // Skip orders the solver left without a paired delivery stop
-                if (delivery == null || pickupIdx == null || deliveryIdx == null) {
-                    log.warn("Batch route for driver {} has pickup without delivery for order {}; skipping",
-                            route.driverUserId(), orderId);
-                    continue;
+            if (!validRoute(route, candidates, assignedOrderIds)) continue;
+            // A route with just one pair is a single delivery. Preserve the solver's driver
+            // without creating a batch that would block their next multi-order route.
+            if (route.stops().size() == 2) {
+                UUID id = route.stops().getFirst().orderId();
+                if (assignSingle(id, route.driverUserId(), route.sessionId())) {
+                    assignedOrderIds.add(id);
+                    singleAssigned++;
                 }
-
-                Instant estPickup = batchCreatedAt.plusSeconds(pickup.estimatedArrivalSeconds());
-                Instant estDelivery = batchCreatedAt.plusSeconds(delivery.estimatedArrivalSeconds());
-
-                BatchOrderItem item = BatchOrderItem.create(
-                        batch.getId(), orderId,
-                        pickupIdx, deliveryIdx,
-                        estPickup, estDelivery);
-                orderBatchPort.saveBatchItem(item);
-
-                // Update order: assign driver and batch
-                Order order = orderManagementPort.findById(orderId).orElse(null);
-                // Orders the merchant has accepted and no failed driver is currently holding.
-                if (order != null && order.getStatus() == OrderStatus.ACCEPTED) {
-                    order.assignDriver(route.driverUserId());
-                    order.setBatchId(batch.getId());
-                    order.setBatchPickupIndex(pickupIdx);
-                    order.setBatchDeliveryIndex(deliveryIdx);
-                    order.setEstimatedDeliveryAt(OffsetDateTime.ofInstant(estDelivery, java.time.ZoneOffset.UTC));
-                    orderManagementPort.save(order);
-                    assignedOrderIds.add(orderId);
-                    ordersAssigned++;
-                    batchOrderCount++;
-
-                    publishOrderEvent(order, "ORDER_ASSIGNED",
-                            "Order " + order.getOrderCode() + " assigned to batch");
-                }
-            }
-
-            // If no order in this route was actually assigned, drop the empty batch
-            if (batchOrderCount == 0) {
-                log.warn("Discarding batch {} — no orders could be assigned", batch.getId());
-                batch.cancel();
-                orderBatchPort.save(batch);
                 continue;
             }
+            List<VrpRouteStop> stops = route.stops().stream().map(stop -> {
+                LatLng point = locations.get(stop.nodeIndex());
+                return new VrpRouteStop(stop.orderId(), stop.type(), stop.nodeIndex(), point.lat(), point.lng(),
+                        stop.estimatedArrivalSeconds(), stop.serviceDurationSeconds());
+            }).toList();
+            List<UUID> ids = stops.stream().map(VrpRouteStop::orderId).distinct().toList();
+            List<Order> saved = orderManagementPort.withAssignmentLocks(ids, route.sessionId(),
+                    () -> commitRoute(route, stops, ids, sol, maxBatchSize));
+            if (saved.isEmpty()) continue;
 
-            // Update driver session
-            final int assignedInBatch = batchOrderCount;
-            driverOnlineSessionPort.findActiveSession(route.driverUserId())
-                    .ifPresent(session -> {
-                        for (int i = 0; i < assignedInBatch; i++) {
-                            session.startDelivery();
-                        }
-                        driverOnlineSessionPort.save(session);
-                    });
-
-            final UUID plannedBatchId = batch.getId();
-            generateRouteSafely("batch " + plannedBatchId, () ->
-                    deliveryRouteUseCase.planBatchRoute(plannedBatchId, route.driverUserId(),
-                            route.stops().stream()
-                                    .map(stop -> new RouteWaypoint(stop.lat(), stop.lng(),
-                                            stop.type() == VrpRouteStop.StopType.PICKUP
-                                                    ? RouteWaypoint.PICKUP : RouteWaypoint.DROPOFF,
-                                            stop.orderId()))
-                                    .toList()));
-
+            UUID batchId = saved.getFirst().getBatchId();
+            for (Order order : saved) {
+                assignedOrderIds.add(order.getId());
+                publishOrderEvent(order, "ORDER_ASSIGNED", "Order " + order.getOrderCode() + " assigned to batch");
+            }
+            generateRouteSafely("batch " + batchId, () ->
+                    deliveryRouteUseCase.planBatchRoute(batchId, route.driverUserId(),
+                            stops.stream().map(stop -> new RouteWaypoint(stop.lat(), stop.lng(),
+                                    stop.type() == VrpRouteStop.StopType.PICKUP
+                                            ? RouteWaypoint.PICKUP : RouteWaypoint.DROPOFF,
+                                    stop.orderId())).toList()));
+            ordersAssigned += saved.size();
             batchesCreated++;
-            log.info("Created batch {} with {} orders for driver {}",
-                    batch.getId(), batchOrderCount, route.driverUserId());
         }
 
         // 7. Fallback: orders not assigned by solver → single assign.
-        // Orders the solver dropped or that never made it into the batch are
-        // single-assigned so they are not stuck at ACCEPTED.
+        // Try individual dispatch for orders left out of the persisted routes.
         int droppedOrders = 0;
         for (Order order : eligibleOrders) {
             if (!assignedOrderIds.contains(order.getId())) {
@@ -353,7 +301,7 @@ public class OrderBatchingService implements OrderBatchingUseCase {
             }
         }
 
-        // Overflow orders were never considered this cycle: leave them ACCEPTED so
+        // Leave overflow orders in the pool so
         // the next cycle batches them (they become urgent and single-assign if the
         // queue keeps growing).
         if (!overflowOrders.isEmpty()) {
@@ -382,11 +330,18 @@ public class OrderBatchingService implements OrderBatchingUseCase {
     }
 
     @Override
+    public List<BatchStopView> getDriverStops(UUID batchId, UUID driverId) {
+        return orderManagementPort.findDriverStops(batchId, driverId);
+    }
+
+    @Override
     public BatchOrderItem markPickupComplete(UUID batchId, UUID orderId, UUID driverUserId) {
-        OrderBatch batch = getBatchDetail(batchId);
-        if (!batch.getDriverUserId().equals(driverUserId)) {
-            throw new ForbiddenException("Batch does not belong to this driver");
-        }
+        return orderManagementPort.withOrderLock(orderId,
+                () -> markPickupCompleteLocked(batchId, orderId, driverUserId));
+    }
+
+    private BatchOrderItem markPickupCompleteLocked(UUID batchId, UUID orderId, UUID driverUserId) {
+        Order order = requireAssignedBatchOrder(batchId, orderId, driverUserId);
 
         BatchOrderItem item = orderBatchPort.findBatchItemByBatchIdAndOrderId(batchId, orderId)
                 .orElseThrow(() -> new NotFoundException("Order not found in batch"));
@@ -396,55 +351,43 @@ public class OrderBatchingService implements OrderBatchingUseCase {
             throw new ValidationException("order cannot be picked up in its current state",
                     Map.of("itemStatus", item.getItemStatus().name()));
         }
-        // The wallet hold succeeds before the pickup is persisted; an underfunded driver cannot take the COD order.
+        if (order.getStatus() != OrderStatus.ASSIGNED && order.getStatus() != OrderStatus.PREPARING) {
+            throw new ValidationException("order cannot be picked up", Map.of("status", order.getStatus().name()));
+        }
         walletUseCase.fundCodPickup(orderId, driverUserId);
 
-        // Activate batch on first pickup.
+        OrderBatch batch = getBatchDetail(batchId);
         if (batch.getStatus() == BatchStatus.PENDING) {
             batch.activate();
             orderBatchPort.save(batch);
         }
         orderBatchPort.saveBatchItem(item);
 
-        // Pickup moves the order to DELIVERING whether or not the merchant marked it as preparing.
-        orderManagementPort.findById(orderId).ifPresent(order -> {
-            if (order.getStatus() == OrderStatus.ASSIGNED || order.getStatus() == OrderStatus.PREPARING) {
-                order.deliveryStart();
-                orderManagementPort.save(order);
-                publishOrderEvent(order, "ORDER_DELIVERING",
-                        "Order " + order.getOrderCode() + " picked up and out for delivery");
-            }
-        });
-
+        order.deliveryStart();
+        orderManagementPort.save(order);
+        publishOrderEvent(order, "ORDER_DELIVERING",
+                "Order " + order.getOrderCode() + " picked up and out for delivery");
         return item;
     }
 
     @Override
     public BatchOrderItem markDeliveryComplete(UUID batchId, UUID orderId, UUID driverUserId) {
-        OrderBatch batch = getBatchDetail(batchId);
-        if (!batch.getDriverUserId().equals(driverUserId)) {
-            throw new ForbiddenException("Batch does not belong to this driver");
-        }
+        return orderManagementPort.withOrderLock(orderId,
+                () -> markDeliveryCompleteLocked(batchId, orderId, driverUserId));
+    }
+
+    private BatchOrderItem markDeliveryCompleteLocked(UUID batchId, UUID orderId, UUID driverUserId) {
+        Order order = requireAssignedBatchOrder(batchId, orderId, driverUserId);
         BatchOrderItem item = orderBatchPort.findBatchItemByBatchIdAndOrderId(batchId, orderId)
                 .orElseThrow(() -> new NotFoundException("Order not found in batch"));
         try {
-            if (item.getItemStatus() == BatchItemStatus.PENDING) {
-                item.markPickedUp(); // the driver skipped the pickup tap
-            }
             item.markDelivered();
         } catch (IllegalStateException ex) {
             throw new ValidationException("order cannot be delivered in its current state",
                     Map.of("itemStatus", item.getItemStatus().name()));
         }
-        Order order = orderManagementPort.findById(orderId)
-                .orElseThrow(() -> new NotFoundException("Order not found"));
-        if (order.getStatus() == OrderStatus.ASSIGNED || order.getStatus() == OrderStatus.PREPARING) {
-            // Reserve the COD float before marking the batch item delivered. Insufficient funds must leave both states untouched.
-            walletUseCase.fundCodPickup(orderId, driverUserId);
-            order.deliveryStart();
-        } else if (order.getStatus() != OrderStatus.DELIVERING) {
-            throw new ValidationException("order cannot be delivered in its current state",
-                    Map.of("status", "must be ASSIGNED, PREPARING or DELIVERING"));
+        if (order.getStatus() != OrderStatus.DELIVERING) {
+            throw new ValidationException("confirm pickup before delivery", Map.of("status", "must be DELIVERING"));
         }
         order.deliveryFinish(OrderStatus.SUCCESS);
         orderClosureService.settleCodPayment(order, OrderStatus.SUCCESS);
@@ -458,14 +401,14 @@ public class OrderBatchingService implements OrderBatchingUseCase {
 
     @Override
     public BatchOrderItem markDeliveryFailed(UUID batchId, UUID orderId, UUID driverUserId, String reason) {
-        OrderBatch batch = getBatchDetail(batchId);
-        if (!batch.getDriverUserId().equals(driverUserId)) {
-            throw new ForbiddenException("Batch does not belong to this driver");
-        }
+        return orderManagementPort.withOrderLock(orderId,
+                () -> markDeliveryFailedLocked(batchId, orderId, driverUserId, reason));
+    }
+
+    private BatchOrderItem markDeliveryFailedLocked(UUID batchId, UUID orderId, UUID driverUserId, String reason) {
+        Order order = requireAssignedBatchOrder(batchId, orderId, driverUserId);
         orderBatchPort.findBatchItemByBatchIdAndOrderId(batchId, orderId)
                 .orElseThrow(() -> new NotFoundException("Order not found in batch"));
-        Order order = orderManagementPort.findById(orderId)
-                .orElseThrow(() -> new NotFoundException("Order not found"));
         if (order.getStatus() != OrderStatus.DELIVERING) {
             throw new ValidationException("only a picked-up order can be marked as failed",
                     Map.of("status", "must be DELIVERING; reject the order instead before pickup"));
@@ -480,6 +423,16 @@ public class OrderBatchingService implements OrderBatchingUseCase {
                 "Order " + saved.getOrderCode() + " could not be delivered: " + reason);
         return orderBatchPort.findBatchItemByBatchIdAndOrderId(batchId, orderId)
                 .orElseThrow(() -> new NotFoundException("Order not found in batch"));
+    }
+
+    private Order requireAssignedBatchOrder(UUID batchId, UUID orderId, UUID driverUserId) {
+        Order order = orderManagementPort.findById(orderId)
+                .orElseThrow(() -> new NotFoundException("Order not found"));
+        if (!batchId.equals(order.getBatchId()) || !driverUserId.equals(order.getDriverUserId())
+                || !driverUserId.equals(getBatchDetail(batchId).getDriverUserId())) {
+            throw new ForbiddenException("Order is not assigned to this driver and batch");
+        }
+        return order;
     }
 
     @Override
@@ -545,40 +498,112 @@ public class OrderBatchingService implements OrderBatchingUseCase {
                 .orElse(defaultValue);
     }
 
+    private boolean validRoute(VrpRoute route, Map<UUID, VrpOrder> candidates, Set<UUID> assigned) {
+        Set<UUID> pickups = new HashSet<>();
+        Set<UUID> deliveries = new HashSet<>();
+        for (VrpRouteStop stop : route.stops()) {
+            UUID id = stop.orderId();
+            VrpOrder order = candidates.get(id);
+            if (order == null || assigned.contains(id)) return false;
+            if (stop.type() == VrpRouteStop.StopType.PICKUP) {
+                if (stop.nodeIndex() != order.pickupNodeIndex() || !pickups.add(id)) return false;
+            } else if (stop.nodeIndex() != order.deliveryNodeIndex()
+                    || !pickups.contains(id) || !deliveries.add(id)) return false;
+        }
+        return !pickups.isEmpty() && pickups.equals(deliveries);
+    }
+
+    private List<Order> commitRoute(VrpRoute route, List<VrpRouteStop> stops, List<UUID> ids,
+                                    VrpSolution solution, int maxBatchSize) {
+        DriverOnlineSession session = availableSession(route.driverUserId(), route.sessionId(), ids.size());
+        if (session == null || ids.size() > maxBatchSize ||
+                orderBatchPort.findActiveBatchForDriver(route.driverUserId()).isPresent()) return List.of();
+
+        List<Order> orders = new ArrayList<>();
+        for (UUID id : ids) {
+            Order order = orderManagementPort.findById(id).orElse(null);
+            if (order == null || !order.isAwaitingDriver()) return List.of();
+            orders.add(order);
+        }
+
+        List<VrpRouteStop> pickups = stops.stream()
+                .filter(stop -> stop.type() == VrpRouteStop.StopType.PICKUP).toList();
+        List<VrpRouteStop> deliveries = stops.stream()
+                .filter(stop -> stop.type() == VrpRouteStop.StopType.DELIVERY).toList();
+        String metadata = String.format(Locale.ROOT,
+                "{\"solver_time_ms\":%d,\"objective_value\":%d,\"num_orders\":%d}",
+                solution.solverTimeMs(), solution.objectiveValue(), ids.size());
+        OrderBatch batch = orderBatchPort.save(OrderBatch.create(route.driverUserId(), route.sessionId(),
+                buildSequenceJson(stops, VrpRouteStop.StopType.PICKUP),
+                buildSequenceJson(stops, VrpRouteStop.StopType.DELIVERY),
+                Math.toIntExact(route.routeDistanceMeters()), Math.toIntExact(route.routeDurationSeconds()), metadata));
+
+        Map<UUID, Integer> deliveryIndex = new HashMap<>();
+        for (int i = 0; i < deliveries.size(); i++) deliveryIndex.put(deliveries.get(i).orderId(), i);
+        for (int i = 0; i < orders.size(); i++) {
+            Order order = orders.get(i);
+            int drop = deliveryIndex.get(order.getId());
+            Instant pickupAt = batch.getCreatedAt().plusSeconds(pickups.get(i).estimatedArrivalSeconds());
+            Instant deliveryAt = batch.getCreatedAt().plusSeconds(deliveries.get(drop).estimatedArrivalSeconds());
+            order.assignDriver(route.driverUserId());
+            order.setBatchId(batch.getId());
+            order.setBatchPickupIndex(i);
+            order.setBatchDeliveryIndex(drop);
+            order.setEstimatedDeliveryAt(deliveryAt.atOffset(java.time.ZoneOffset.UTC));
+            orderManagementPort.save(order);
+            orderBatchPort.saveBatchItem(BatchOrderItem.create(batch.getId(), order.getId(),
+                    i, drop, pickupAt, deliveryAt));
+            session.startDelivery();
+        }
+        driverOnlineSessionPort.save(session);
+        return orders;
+    }
+
+    private DriverOnlineSession availableSession(UUID driver, UUID sessionId, int count) {
+        return driverOnlineSessionPort.findActiveSession(driver)
+                .filter(s -> sessionId.equals(s.getId()) && s.canAcceptOrder())
+                .filter(s -> s.getMaxConcurrentOrders() - s.getActiveOrderCount() >= count)
+                .orElse(null);
+    }
+
     private boolean trySingleAssign(Order order) {
         try {
             Restaurant restaurant = restaurantPort.findById(order.getRestaurantId()).orElse(null);
-            if (restaurant == null || restaurant.getLatitude() == null) return false;
+            if (restaurant == null || restaurant.getLatitude() == null || restaurant.getLongitude() == null
+                    || order.getDeliveryLatitude() == null || order.getDeliveryLongitude() == null) return false;
 
             DriverMatchRequest req = new DriverMatchRequest(
                     restaurant.getLatitude().doubleValue(),
                     restaurant.getLongitude().doubleValue(),
-                    order.getDeliveryLatitude() != null ? order.getDeliveryLatitude().doubleValue() : 0.0,
-                    order.getDeliveryLongitude() != null ? order.getDeliveryLongitude().doubleValue() : 0.0,
+                    order.getDeliveryLatitude().doubleValue(),
+                    order.getDeliveryLongitude().doubleValue(),
                     order.getTotalAmount());
 
             Optional<DriverMatchResult> match = driverMatchingPort.findBestDriver(req);
             if (match.isEmpty()) return false;
 
-            order.assignDriver(match.get().driverUserId());
-            orderManagementPort.save(order);
-
-            generateRouteSafely(order.getOrderCode(), () ->
-                    deliveryRouteUseCase.planOrderRoute(order.getId(), match.get().driverUserId()));
-
-            driverOnlineSessionPort.findActiveSession(match.get().driverUserId())
-                    .ifPresent(session -> {
-                        session.startDelivery();
-                        driverOnlineSessionPort.save(session);
-                    });
-
-            publishOrderEvent(order, "ORDER_ASSIGNED",
-                    "Driver assigned to order " + order.getOrderCode());
-            return true;
+            return assignSingle(order.getId(), match.get().driverUserId(), match.get().sessionId());
         } catch (Exception ex) {
             log.error("Single assign failed for order {}", order.getOrderCode(), ex);
             return false;
         }
+    }
+
+    private boolean assignSingle(UUID orderId, UUID driverId, UUID sessionId) {
+        Order saved = orderManagementPort.withAssignmentLocks(List.of(orderId), sessionId, () -> {
+            Order current = orderManagementPort.findById(orderId).orElse(null);
+            DriverOnlineSession session = availableSession(driverId, sessionId, 1);
+            if (current == null || !current.isAwaitingDriver() || session == null) return null;
+            current.assignDriver(driverId);
+            session.startDelivery();
+            driverOnlineSessionPort.save(session);
+            return orderManagementPort.save(current);
+        });
+        if (saved == null) return false;
+        generateRouteSafely(saved.getOrderCode(), () ->
+                deliveryRouteUseCase.planOrderRoute(saved.getId(), driverId));
+        publishOrderEvent(saved, "ORDER_ASSIGNED", "Driver assigned to order " + saved.getOrderCode());
+        return true;
     }
 
     /** Route planning must never break the assignment that already happened. */
@@ -590,55 +615,12 @@ public class OrderBatchingService implements OrderBatchingUseCase {
         }
     }
 
-    private Set<String> collectSearchCells(List<Order> orders, double radiusKm) {
-        Set<String> cells = new HashSet<>();
-        for (Order order : orders) {
-            Restaurant restaurant = restaurantPort.findById(order.getRestaurantId()).orElse(null);
-            if (restaurant != null && restaurant.getLatitude() != null) {
-                cells.addAll(geoPort.h3KRingRes9(
-                        restaurant.getLatitude().doubleValue(),
-                        restaurant.getLongitude().doubleValue(),
-                        radiusKm));
-            }
-        }
-        return cells;
-    }
-
-    private List<LatLng> buildLocationList(List<DriverOnlineSession> drivers, List<Order> orders) {
-        List<LatLng> locations = new ArrayList<>();
-
-        // First: driver depot positions (indices 0..m-1)
-        for (DriverOnlineSession driver : drivers) {
-            locations.add(new LatLng(
-                    driver.getCurrentLat() != null ? driver.getCurrentLat() : 0.0,
-                    driver.getCurrentLng() != null ? driver.getCurrentLng() : 0.0));
-        }
-
-        // Then: for each order, pickup (restaurant) then delivery (customer)
-        for (Order order : orders) {
-            Restaurant restaurant = restaurantPort.findById(order.getRestaurantId()).orElse(null);
-            double pickupLat = restaurant != null && restaurant.getLatitude() != null
-                    ? restaurant.getLatitude().doubleValue() : 0.0;
-            double pickupLng = restaurant != null && restaurant.getLongitude() != null
-                    ? restaurant.getLongitude().doubleValue() : 0.0;
-            locations.add(new LatLng(pickupLat, pickupLng));
-
-            double deliveryLat = order.getDeliveryLatitude() != null
-                    ? order.getDeliveryLatitude().doubleValue() : 0.0;
-            double deliveryLng = order.getDeliveryLongitude() != null
-                    ? order.getDeliveryLongitude().doubleValue() : 0.0;
-            locations.add(new LatLng(deliveryLat, deliveryLng));
-        }
-
-        return locations;
-    }
-
     private VrpProblem buildVrpProblem(DistanceMatrixResult matrix, List<Order> orders,
-                                        List<DriverOnlineSession> drivers, List<LatLng> locations) {
+                                        List<DriverOnlineSession> drivers, int maxBatchSize) {
         int numDrivers = drivers.size();
         long pickupServiceTime = getConfigLong("batching.pickup_service_time_seconds", DEFAULT_PICKUP_SERVICE_TIME);
         long deliveryServiceTime = getConfigLong("batching.delivery_service_time_seconds", DEFAULT_DELIVERY_SERVICE_TIME);
-        long maxDeliveryTime = getConfigLong("batching.max_delivery_time_minutes", 45) * 60;
+        long maxDeliveryTime = getConfigLong("batching.max_delivery_time_minutes", DEFAULT_MAX_DELIVERY_TIME / 60) * 60;
         long maxRouteTime = DEFAULT_MAX_ROUTE_TIME;
         long solverTimeLimit = getConfigLong("batching.solver_time_limit_ms", DEFAULT_SOLVER_TIME_LIMIT);
 
@@ -677,7 +659,7 @@ public class OrderBatchingService implements OrderBatchingUseCase {
             vrpDrivers.add(new VrpDriver(
                     d.getDriverUserId(), d.getId(),
                     i,
-                    d.getMaxConcurrentOrders() - d.getActiveOrderCount()));
+                    Math.min(maxBatchSize, d.getMaxConcurrentOrders() - d.getActiveOrderCount())));
         }
 
         return new VrpProblem(
@@ -687,14 +669,15 @@ public class OrderBatchingService implements OrderBatchingUseCase {
                 maxRouteTime, solverTimeLimit);
     }
 
-    private String buildSequenceJson(List<VrpRouteStop> stops) {
+    private String buildSequenceJson(List<VrpRouteStop> stops, VrpRouteStop.StopType type) {
         StringBuilder sb = new StringBuilder("[");
         for (int i = 0; i < stops.size(); i++) {
             VrpRouteStop stop = stops.get(i);
-            if (i > 0) sb.append(",");
-            sb.append(String.format(
-                    "{\"orderId\":\"%s\",\"lat\":%.7f,\"lng\":%.7f,\"estimatedArrivalSec\":%d,\"serviceTimeSec\":%d}",
-                    stop.orderId(), stop.lat(), stop.lng(),
+            if (stop.type() != type) continue;
+            if (sb.length() > 1) sb.append(",");
+            sb.append(String.format(Locale.ROOT,
+                    "{\"orderId\":\"%s\",\"routeIndex\":%d,\"lat\":%.7f,\"lng\":%.7f,\"estimatedArrivalSec\":%d,\"serviceTimeSec\":%d}",
+                    stop.orderId(), i, stop.lat(), stop.lng(),
                     stop.estimatedArrivalSeconds(), stop.serviceDurationSeconds()));
         }
         sb.append("]");

@@ -75,6 +75,25 @@ Response path to use in Swagger Authorize:
 
 - `$.data.accessToken`
 
+## V50 · Gợi ý món và điều phối
+
+Flyway thêm dữ liệu minh họa khi nâng cấp từ V49. Cấu hình `spring.flyway.placeholders.walletdemo=false` bỏ qua cả hai nhóm dữ liệu của V50. Khi chạy lại ứng dụng, Flyway giữ nguyên dữ liệu đã có.
+
+**Gợi ý món ăn.** Tại API Smoke Bistro của `api_merchant` có thêm bốn món mẫu. Có thể tìm theo vị trí 10.775, 106.700 rồi hỏi tiếp về một vị trí trong danh sách vừa nhận, chẳng hạn “Có món nào rẻ hơn món thứ hai không?”. Giá so sánh lấy từ thực đơn hiện tại. Thứ tự gợi ý thực tế phụ thuộc câu hỏi và cấu hình truy xuất.
+
+| Món | Giá mỗi phần | Thông tin phục vụ bộ lọc dị ứng |
+|---|---:|---|
+| Phở gà xé | 42.000 đ | Cá |
+| Phở bò tái | 58.000 đ | Đậu nành, gluten |
+| Phở bò trộn | 68.000 đ | Đậu phộng, đậu nành, gluten |
+| Phở gà đặc biệt | 79.000 đ | Chưa xác định |
+
+Khi khách khai báo dị ứng đậu phộng, cả phở bò trộn và phở gà đặc biệt đều bị loại. V50 cung cấp văn bản tìm kiếm và thông tin món. Migration không gọi mô hình để tạo véc-tơ.
+
+**Điều phối.** Mở **Delivery Batches** và tìm chuyến `50000000-0050-4050-8050-000000000010` của `api_delivery`. Chuyến mẫu có trạng thái `PARTIAL`. Lộ trình dự kiến gồm lấy và giao đơn `DEMO49-COD`, sau đó lấy và giao đơn `DEMO50-CANCELLED`. Đơn thứ hai bị hủy trước khi lấy nên hai mốc thực tế để trống. Đây là dữ liệu minh họa, không dùng để đánh giá thuật toán.
+
+Chuyến chỉ được tạo nếu đơn `DEMO49-COD` gốc còn phù hợp và chưa thuộc chuyến khác. Phiên tài xế đã kết thúc. V50 giữ nguyên các số dư và biên nhận, không tạo yêu cầu rút tiền hoặc phiên trực tuyến.
+
 ## Swagger/OpenAPI Workflow
 
 1. Open `http://localhost:8080/swagger-ui.html`.

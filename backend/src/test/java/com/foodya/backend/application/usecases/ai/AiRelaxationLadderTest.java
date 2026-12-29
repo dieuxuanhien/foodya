@@ -20,6 +20,7 @@ import java.util.Optional;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -56,7 +57,7 @@ class AiRelaxationLadderTest {
                 mock(com.foodya.backend.application.ports.out.AiCatalogLexicalPort.class));
 
         when(restaurantPort.findAll()).thenReturn(List.of());
-        when(menuItemPort.findByActiveTrueAndAvailableTrueAndDeletedAtIsNull()).thenReturn(List.of());
+        when(menuItemPort.findRecommendationItems(any(), any(), any(), any())).thenReturn(List.of());
         when(menuItemPort.findByActiveTrueAndDeletedAtIsNullAndNameContainingIgnoreCase(anyString()))
                 .thenReturn(List.of());
         when(systemParameterPort.findById(anyString())).thenReturn(Optional.empty());

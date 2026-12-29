@@ -32,6 +32,7 @@ import java.math.RoundingMode;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.stream.Collectors;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -164,8 +165,9 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
 
     @Override
     public RecommendationIntent parseIntent(String prompt) {
-        String rawIntentText = normalizeForIntent(prompt);
-        String words = normalizeForLexical(prompt);
+        // An ordinal such as "món thứ hai" is neither a food preference nor an amount.
+        String rawIntentText = PREVIOUS_ITEM.matcher(normalizeForIntent(prompt)).replaceAll(" ");
+        String words = PREVIOUS_ITEM.matcher(normalizeForLexical(prompt)).replaceAll(" ");
         Set<String> tokenSet = new HashSet<>(List.of(words.split(" ")));
         boolean nearby = containsAny(tokenSet, NEARBY_HINTS) || words.contains("quanh day");
         boolean notSpicy = words.contains("khong cay") || words.contains("it cay") || words.contains("not spicy")
@@ -207,7 +209,8 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         }
 
         PriceRange budget = extractPriceRange(rawIntentText);
-        if (budget == null && (containsAny(tokenSet, BUDGET_HINTS) || words.contains("tiet kiem"))) {
+        if (budget == null && !words.contains("re hon")
+                && (containsAny(tokenSet, BUDGET_HINTS) || words.contains("tiet kiem"))) {
             budget = new PriceRange(null, CHEAP_PRICE_MAX);
         }
 
@@ -245,7 +248,13 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         List<String> tokens = tokenize(normalizedPrompt);
         String words = normalizeForLexical(normalizedPrompt);
         AiPreviousTurn previous = request.previous();
-        boolean followUp = previous != null && !previous.chosenIds().isEmpty() && FOLLOW_UP.matcher(words).find();
+        Matcher position = PREVIOUS_ITEM.matcher(words);
+        int requested = position.find() ? ordinal(position.group(1)) : 0;
+        if (requested > 0 && (previous == null || requested > previous.chosenIds().size())) {
+            return noMatch(maxShippingDistanceKm(), List.of("dish"));
+        }
+        boolean followUp = previous != null && !previous.chosenIds().isEmpty()
+                && (requested > 0 || FOLLOW_UP.matcher(words).find());
         RecommendationIntent intent = followUp
                 ? inheritIntent(request.intent(), parseIntent(previous.prompt()), words)
                 : request.intent();
@@ -267,17 +276,25 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         }
         DishRequest dish = DishRequest.parse(words);
         DishRequest prior = followUp ? DishRequest.parse(normalizeForLexical(previous.prompt())) : null;
-        Map<UUID, MenuItem> activeMenuItemsById = activeMenuItemsById(activeRestaurants.keySet());
+        Set<UUID> eligibleRestaurants = activeRestaurants.values().stream()
+                .filter(r -> !locationProvided || distanceByRestaurant.containsKey(r.getId()))
+                .filter(r -> restaurantMatchesRating(r, intent))
+                .filter(r -> dish.restaurant().isEmpty() || normalizeForLexical(r.getName()).contains(dish.restaurant()))
+                .map(Restaurant::getId).collect(Collectors.toSet());
+        UUID anchorId = followUp ? previous.chosenIds().get(Math.max(0, requested - 1)) : null;
+        Map<UUID, MenuItem> activeMenuItemsById = activeMenuItemsById(eligibleRestaurants, intent, anchorId);
         if (followUp) {
-            MenuItem first = activeMenuItemsById.get(previous.chosenIds().get(0));
-            if (words.contains("re hon") || words.contains("cheaper")) {
-                if (first == null) return noMatch(maxShippingDistanceKm, List.of());
-                activeMenuItemsById.values().removeIf(item -> item.getPrice().compareTo(first.getPrice()) >= 0);
+            boolean cheaper = words.contains("re hon") || words.contains("cheaper");
+            MenuItem anchor = activeMenuItemsById.get(anchorId);
+            if (cheaper) {
+                if (anchor == null || anchor.getPrice() == null) return noMatch(maxShippingDistanceKm, List.of("dish"));
+                activeMenuItemsById.values().removeIf(item -> item.getPrice() == null
+                        || item.getPrice().compareTo(anchor.getPrice()) >= 0);
             }
             if (words.contains("khac") || words.contains("another")) {
                 activeMenuItemsById.keySet().removeAll(previous.chosenIds());
-            } else if (words.contains("mon do") || words.contains("mon nay")) {
-                activeMenuItemsById.keySet().retainAll(List.of(previous.chosenIds().get(0)));
+            } else if (!cheaper && (requested > 0 || words.contains("mon do") || words.contains("mon nay"))) {
+                activeMenuItemsById.keySet().retainAll(List.of(anchorId));
             }
         }
         boolean free = words.contains("mon mien phi") || words.contains("do an mien phi")
@@ -286,11 +303,8 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         activeMenuItemsById.values().removeIf(item ->
                 (free && item.getPrice().signum() != 0)
                 || (strictUpper && item.getPrice().compareTo(intent.maxPrice()) >= 0)
-                || (!dish.restaurant().isEmpty() && !normalizeForLexical(
-                        activeRestaurants.get(item.getRestaurantId()).getName()).contains(dish.restaurant()))
-                || (locationProvided && !distanceByRestaurant.containsKey(item.getRestaurantId()))
                 || !priceWithinIntent(item.getPrice(), intent)
-                || !restaurantMatchesRating(activeRestaurants.get(item.getRestaurantId()), intent)
+                || item.hasUnknownOrConflictingAllergens(request.excludedAllergens())
                 || !dish.matchesCuisine(item, activeRestaurants.get(item.getRestaurantId()))
                 || !dish.matches(normalizeForLexical(item.getName()))
                 || (prior != null && dish.families().isEmpty() && !words.contains("them")
@@ -314,7 +328,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                 : Map.of();
         List<ScoredMenuItem> ranked = resolveCandidateItems(
                 tokens, normalizedPrompt, activeMenuItemsById, vectorSimilarityByMenuItem,
-                lexicalRankedIds, intent, request.excludedAllergens()).stream()
+                lexicalRankedIds, intent, request.excludedAllergens(), followUp).stream()
                 .map(item -> new ScoredMenuItem(item, score(item, tokens, loweredPrompt, activeRestaurants,
                         distanceByRestaurant, vectorSimilarityByMenuItem, fusionScores, intent, weather.signal())))
                 .sorted(Comparator.comparingInt(ScoredMenuItem::score).reversed()
@@ -370,6 +384,20 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         return stated;
     }
 
+    private static final Pattern PREVIOUS_ITEM = Pattern.compile(
+            "\\bmon (?:thu|so) (nhat|mot|hai|ba|tu|bon|nam|[1-9][0-9]?)\\b");
+
+    private static int ordinal(String value) {
+        return switch (value) {
+            case "nhat", "mot" -> 1;
+            case "hai" -> 2;
+            case "ba" -> 3;
+            case "tu", "bon" -> 4;
+            case "nam" -> 5;
+            default -> Integer.parseInt(value);
+        };
+    }
+
     private static final Pattern FOLLOW_UP = Pattern.compile(
             "\\b(?:re hon|khac|mon do|mon nay|cay hon|them mon|cheaper|another)\\b");
 
@@ -379,8 +407,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
         excluded.addAll(current.excludedProteins());
         // "Rẻ hơn" is relative to the previous choice, not the generic "cheap" price ceiling.
         boolean cheaper = words.contains("re hon") || words.contains("cheaper");
-        BigDecimal maximum = current.maxPrice();
-        if (maximum == null || (cheaper && !words.matches(".*[0-9].*"))) maximum = previous.maxPrice();
+        BigDecimal maximum = current.maxPrice() != null ? current.maxPrice() : previous.maxPrice();
         return new RecommendationIntent(current.nearbyRestaurantQuery(), current.preferSpicy(),
                 current.requireNotSpicy() || previous.requireNotSpicy(),
                 current.requireVegetarian() || previous.requireVegetarian(),
@@ -402,7 +429,7 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                                                  Map<UUID, Double> vectorSimilarityByMenuItem,
                                                  List<UUID> lexicalRankedIds,
                                                  RecommendationIntent intent,
-                                                 Set<String> excludedAllergens) {
+                                                 Set<String> excludedAllergens, boolean followUp) {
         Map<UUID, MenuItem> dedup = new LinkedHashMap<>();
         // Lexical hits must be able to introduce an item the vector top-K missed; otherwise an
         // exact dish name could still be absent from the fused candidate set.
@@ -448,9 +475,9 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
             }
         }
 
-        // Generic requests (e.g. "under 50k") need not contain a dish name.
+        // Follow-ups and budget-only questions may have no lexical match, even with a valid previous dish.
         // All paths use the same already restricted snapshot, including fallback.
-        if (intent.hasHardConstraints() || !excludedAllergens.isEmpty() || intent.nearbyRestaurantQuery()) {
+        if (followUp || intent.hasHardConstraints() || !excludedAllergens.isEmpty() || intent.nearbyRestaurantQuery()) {
             activeMenuItemsById.forEach(dedup::putIfAbsent);
         }
         Set<String> excluded = proteinTokensFor(intent.excludedProteins());
@@ -604,9 +631,12 @@ public class AiIntentRetrievalService implements AiRetrievalPort {
                 .collect(LinkedHashMap::new, (map, restaurant) -> map.put(restaurant.getId(), restaurant), Map::putAll);
     }
 
-    private Map<UUID, MenuItem> activeMenuItemsById(Collection<UUID> activeRestaurantIds) {
+    private Map<UUID, MenuItem> activeMenuItemsById(Collection<UUID> activeRestaurantIds,
+                                                   RecommendationIntent intent, UUID anchorId) {
         Map<UUID, MenuItem> result = new LinkedHashMap<>();
-        for (MenuItem item : menuItemPort.findByActiveTrueAndAvailableTrueAndDeletedAtIsNull()) {
+        if (activeRestaurantIds.isEmpty()) return result;
+        for (MenuItem item : menuItemPort.findRecommendationItems(activeRestaurantIds,
+                intent.minPrice(), intent.maxPrice(), anchorId)) {
             if (activeRestaurantIds.contains(item.getRestaurantId())) {
                 result.put(item.getId(), item);
             }

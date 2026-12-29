@@ -45,6 +45,8 @@ class OrderClosureServiceTest {
     @BeforeEach
     void setUp() {
         orderManagementPort = mock(OrderManagementPort.class);
+        when(orderManagementPort.withOrderLock(any(), any()))
+                .thenAnswer(inv -> inv.getArgument(1, java.util.function.Supplier.class).get());
         orderBatchPort = mock(OrderBatchPort.class);
         driverOnlineSessionPort = mock(DriverOnlineSessionPort.class);
         paymentUseCase = mock(PaymentUseCase.class);
@@ -132,6 +134,22 @@ class OrderClosureServiceTest {
         assertThat(cancelled).isEqualTo(1);
         assertThat(stale.getStatus()).isEqualTo(OrderStatus.CANCELLED);
         verify(paymentUseCase).refundOrder(eq(stale.getId()), anyString(), anyString());
+    }
+
+    @Test
+    void preparingTimeoutOnlyClosesOrdersStillAwaitingADriver() {
+        Order waiting = order(OrderStatus.PREPARING, PaymentStatus.UNPAID);
+        waiting.setDriverUserId(null);
+        waiting.setBatchId(null);
+        Order assigned = order(OrderStatus.PREPARING, PaymentStatus.UNPAID);
+        assigned.setDriverUserId(UUID.randomUUID());
+        when(orderManagementPort.findStaleByStatus(eq(OrderStatus.PREPARING), any()))
+                .thenReturn(List.of(waiting, assigned));
+        when(orderManagementPort.findById(waiting.getId())).thenReturn(Optional.of(waiting));
+        when(orderManagementPort.findById(assigned.getId())).thenReturn(Optional.of(assigned));
+        assertThat(service.cancelTimedOutOrders()).isOne();
+        assertThat(waiting.getStatus()).isEqualTo(OrderStatus.CANCELLED);
+        assertThat(assigned.getStatus()).isEqualTo(OrderStatus.PREPARING);
     }
 
     @Test

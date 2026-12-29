@@ -11,6 +11,8 @@ public class OrderData {
 
     private UUID id;
     private String orderCode;
+    private UUID driverUserId;
+    private UUID batchId;
     private UUID customerUserId;
     private String idempotencyKey;
     private UUID restaurantId;
@@ -29,6 +31,11 @@ public class OrderData {
     private BigDecimal platformProfitAmount;
     private String restaurantName;
     private String customerName;
+
+    public UUID getDriverUserId() { return driverUserId; }
+    public void setDriverUserId(UUID driverUserId) { this.driverUserId = driverUserId; }
+    public UUID getBatchId() { return batchId; }
+    public void setBatchId(UUID batchId) { this.batchId = batchId; }
 
     public UUID getId() {
         return id;

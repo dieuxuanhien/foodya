@@ -53,6 +53,8 @@ class OrderLifecycleServiceTest {
     @BeforeEach
     void setUp() {
         orderManagementPort = mock(OrderManagementPort.class);
+        when(orderManagementPort.withOrderLock(any(), any()))
+                .thenAnswer(inv -> inv.getArgument(1, java.util.function.Supplier.class).get());
         restaurantPort = mock(RestaurantPort.class);
         deliveryTrackingPointPort = mock(DeliveryTrackingPointPort.class);
         orderEventPublisherPort = mock(OrderEventPublisherPort.class);
@@ -77,7 +79,8 @@ class OrderLifecycleServiceTest {
                 driverOnlineSessionPort,
                 deliveryRouteQueryPort,
                 orderClosureService,
-                mock(WalletUseCase.class)
+                mock(WalletUseCase.class),
+                mock(com.foodya.backend.application.ports.in.OrderBatchingUseCase.class)
         );
     }
 

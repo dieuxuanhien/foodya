@@ -1,5 +1,6 @@
 package com.foodya.backend.application.usecases;
 
+import com.foodya.backend.domain.value_objects.TransferEvidence;
 import com.foodya.backend.application.exception.ForbiddenException;
 import com.foodya.backend.application.exception.NotFoundException;
 import com.foodya.backend.application.exception.ValidationException;
@@ -79,16 +80,18 @@ public class WalletService implements WalletUseCase {
                 bankCode.trim(), bankName.trim(), accountName.trim(), accountNumber.trim(),
                 idempotencyKey == null ? null : idempotencyKey.trim());
     }
-    @Override public WalletPort.Withdrawal payWithdrawal(UUID id, String bankTransactionId, String note, UUID adminUserId) {
+    @Override public WalletPort.Withdrawal payWithdrawal(UUID id, String bankTransactionId, String note, TransferEvidence evidence, UUID adminUserId) {
         if (blank(bankTransactionId)) throw invalid("bankTransactionId", "is required after the external transfer succeeds");
-        return walletPort.payWithdrawal(id, bankTransactionId.trim(), note == null ? null : note.trim(), adminUserId);
+        if (evidence == null) throw invalid("bankRecord", "bank transfer details are required");
+        validateAmount(evidence.amount());
+        return walletPort.payWithdrawal(id, bankTransactionId.trim(), note == null ? null : note.trim(), evidence, adminUserId);
     }
     @Override public WalletPort.Withdrawal beginWithdrawalTransfer(UUID id, UUID adminUserId) {
         return walletPort.beginWithdrawalTransfer(id, adminUserId);
     }
-    @Override public WalletPort.Withdrawal rejectWithdrawal(UUID id, String reason, UUID adminUserId) {
+    @Override public WalletPort.Withdrawal rejectWithdrawal(UUID id, String reason, boolean noTransferConfirmed, UUID adminUserId) {
         if (blank(reason)) throw invalid("reason", "is required when rejecting a request");
-        return walletPort.rejectWithdrawal(id, reason.trim(), adminUserId);
+        return walletPort.rejectWithdrawal(id, reason.trim(), noTransferConfirmed, adminUserId);
     }
     @Override public WalletPort.Withdrawal cancelWithdrawal(UUID id, UUID ownerUserId) {
         var account = userAccountPort.findById(ownerUserId).orElseThrow(() -> new NotFoundException("user not found"));

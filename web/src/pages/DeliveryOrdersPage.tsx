@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { batchStops } from './batchStops';
 import { listBatches, getBatch, triggerCycle } from '../api/orders-delivery';
 import { ConfirmModal, EmptyState, LoadingCenter, PageHeader, StatusBadge, formatDate } from '../components/ui';
 
@@ -7,8 +8,8 @@ export default function DeliveryOrdersPage() {
   const client = useQueryClient();
   const [id, select] = useState('');
   const [confirm, setConfirm] = useState(false);
-  const list = useQuery({ queryKey: ['admin-batches'], queryFn: listBatches });
-  const detail = useQuery({ queryKey: ['admin-batches', id], queryFn: () => getBatch(id), enabled: !!id });
+  const list = useQuery({ queryKey: ['admin-batches'], queryFn: listBatches, refetchInterval: 30000 });
+  const detail = useQuery({ queryKey: ['admin-batches', id], queryFn: () => getBatch(id), enabled: !!id, refetchInterval: 15000 });
   const run = useMutation({
     mutationFn: triggerCycle,
     onSuccess: () => {
@@ -21,6 +22,7 @@ export default function DeliveryOrdersPage() {
   const cycle = run.data?.data.data;
   const batch = detail.data?.data.data;
   const rows = list.data?.data.data ?? [];
+  const route = batch ? batchStops(batch) : null;
   return (
     <div className="page-content">
       <PageHeader
@@ -39,8 +41,8 @@ export default function DeliveryOrdersPage() {
       />
       {cycle && (
         <p className="card-header" role="status">
-          {cycle.batchesCreated} batches · {cycle.ordersAssigned} orders assigned · {cycle.singleAssigned} single
-          assignments · {cycle.droppedOrders} dropped · {cycle.solverTimeMs} ms
+          {cycle.batchesCreated} batches · {cycle.ordersAssigned} orders in batches · {cycle.singleAssigned} single
+          assignments · {cycle.droppedOrders} sent to fallback · {cycle.solverTimeMs} ms
         </p>
       )}
       <div className="card">
@@ -102,40 +104,65 @@ export default function DeliveryOrdersPage() {
                 <p>
                   Started {formatDate(batch.startedAt)} · Completed {formatDate(batch.completedAt)}
                 </p>
-                <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Order ID</th>
-                        <th>Pickup</th>
-                        <th>Delivery</th>
-                        <th>Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {batch.items.map((item) => (
-                        <tr key={item.id}>
-                          <td>{item.orderId}</td>
-                          <td>
-                            #{item.pickupIndex} ·{' '}
-                            {item.actualPickupAt
-                              ? formatDate(item.actualPickupAt)
-                              : 'ETA ' + formatDate(item.estimatedPickupAt)}
-                          </td>
-                          <td>
-                            #{item.deliveryIndex} ·{' '}
-                            {item.actualDeliveryAt
-                              ? formatDate(item.actualDeliveryAt)
-                              : 'ETA ' + formatDate(item.estimatedDeliveryAt)}
-                          </td>
-                          <td>
-                            <StatusBadge status={item.itemStatus} />
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                {route ? (
+                  <div className="table-wrap">
+                    <table aria-label="Planned stop sequence">
+                      <thead>
+                        <tr><th>Stop</th><th>Action</th><th>Order ID</th><th>ETA</th><th>Actual</th><th>Order status</th></tr>
+                      </thead>
+                      <tbody>
+                        {route.map(({ item, pickup, routeIndex }) => (
+                          <tr key={routeIndex}>
+                            <td>{routeIndex + 1}</td>
+                            <td>{pickup ? 'Pick up' : 'Deliver'}</td>
+                            <td>{item.orderId}</td>
+                            <td>{formatDate(pickup ? item.estimatedPickupAt : item.estimatedDeliveryAt)}</td>
+                            <td>{formatDate(pickup ? item.actualPickupAt : item.actualDeliveryAt)}</td>
+                            <td><StatusBadge status={item.itemStatus} /></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <>
+                    <p>Full route unavailable. Pickup and delivery positions are numbered separately.</p>
+                    <div className="table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Order ID</th>
+                            <th>Pickup</th>
+                            <th>Delivery</th>
+                            <th>Status</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {batch.items.map((item) => (
+                            <tr key={item.id}>
+                              <td>{item.orderId}</td>
+                              <td>
+                                #{item.pickupIndex + 1} ·{' '}
+                                {item.actualPickupAt
+                                  ? formatDate(item.actualPickupAt)
+                                  : 'ETA ' + formatDate(item.estimatedPickupAt)}
+                              </td>
+                              <td>
+                                #{item.deliveryIndex + 1} ·{' '}
+                                {item.actualDeliveryAt
+                                  ? formatDate(item.actualDeliveryAt)
+                                  : 'ETA ' + formatDate(item.estimatedDeliveryAt)}
+                              </td>
+                              <td>
+                                <StatusBadge status={item.itemStatus} />
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
               </>
             )}
             <div className="modal-footer">

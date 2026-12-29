@@ -13,7 +13,7 @@ import com.foodya.backend.interfaces.rest.dto.ApiSuccessResponse;
 import com.foodya.backend.interfaces.rest.dto.CreateMenuItemApiRequest;
 import com.foodya.backend.interfaces.rest.dto.OrderDetailResponse;
 import com.foodya.backend.interfaces.rest.dto.OrderStatusUpdateApiRequest;
-import com.foodya.backend.interfaces.rest.dto.OrderSummaryResponse;
+import com.foodya.backend.interfaces.rest.dto.AdminOrderSummaryResponse;
 import com.foodya.backend.interfaces.rest.dto.PageMetadata;
 import com.foodya.backend.interfaces.rest.dto.MenuCategoryResponse;
 import com.foodya.backend.interfaces.rest.dto.AdminRestaurantResponse;
@@ -142,14 +142,14 @@ public class AdminGovernanceController {
 
     @Operation(summary = "List all orders", description = "Admin listing of orders, filterable by status and restaurant.")
     @GetMapping("/orders")
-    public ResponseEntity<ApiSuccessResponse<List<OrderSummaryResponse>>> listOrders(@RequestParam(required = false) String status,
+    public ResponseEntity<ApiSuccessResponse<List<AdminOrderSummaryResponse>>> listOrders(@RequestParam(required = false) String status,
                                                                                       @RequestParam(required = false) @Min(0) Integer page,
                                                                                       @RequestParam(required = false) @Min(1) @Max(1000) Integer size,
                                                                                       HttpServletRequest request) {
         OrderStatus orderStatus = parseOrderStatus(status);
         PaginatedResult<OrderData> result = adminGovernanceService.listOrders(orderStatus, page, size);
 
-        List<OrderSummaryResponse> data = result.items().stream()
+        List<AdminOrderSummaryResponse> data = result.items().stream()
                 .map(this::toOrderSummary)
                 .toList();
 
@@ -290,15 +290,17 @@ public class AdminGovernanceController {
         }
     }
 
-    private OrderSummaryResponse toOrderSummary(OrderData order) {
-        return new OrderSummaryResponse(
+    private AdminOrderSummaryResponse toOrderSummary(OrderData order) {
+        return new AdminOrderSummaryResponse(
                 order.getId(),
                 order.getOrderCode(),
                 order.getCustomerName(),
                 order.getRestaurantName(),
                 order.getStatus().name(),
                 order.getPaymentStatus().name(),
-                order.getTotalAmount()
+                order.getTotalAmount(),
+                order.getDriverUserId(),
+                order.getBatchId()
         );
     }
 

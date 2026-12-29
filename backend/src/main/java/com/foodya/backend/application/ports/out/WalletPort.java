@@ -1,5 +1,6 @@
 package com.foodya.backend.application.ports.out;
 
+import com.foodya.backend.domain.value_objects.TransferEvidence;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -29,8 +30,8 @@ public interface WalletPort {
                                  String bankCode, String bankName, String accountName, String accountNumber,
                                  String idempotencyKey);
     Withdrawal beginWithdrawalTransfer(UUID withdrawalId, UUID adminUserId);
-    Withdrawal payWithdrawal(UUID withdrawalId, String bankTransactionId, String note, UUID adminUserId);
-    Withdrawal rejectWithdrawal(UUID withdrawalId, String reason, UUID adminUserId);
+    Withdrawal payWithdrawal(UUID withdrawalId, String bankTransactionId, String note, TransferEvidence evidence, UUID adminUserId);
+    Withdrawal rejectWithdrawal(UUID withdrawalId, String reason, boolean noTransferConfirmed, UUID adminUserId);
     Withdrawal cancelWithdrawal(UUID withdrawalId, UUID ownerUserId);
     void transferAdvanceToMain(UUID driverUserId, BigDecimal amount);
     void transferMainToAdvance(UUID driverUserId, BigDecimal amount);

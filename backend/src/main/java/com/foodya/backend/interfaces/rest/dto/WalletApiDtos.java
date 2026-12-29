@@ -37,8 +37,13 @@ public final class WalletApiDtos {
                                     @NotBlank @Size(max=120) String bankName,
                                     @NotBlank @Size(max=160) String accountName,
                                     @NotBlank @Size(max=64) String accountNumber) {}
-    public record PayWithdrawal(@NotBlank @Size(max=120) String bankTransactionId, @Size(max=500) String note) {}
-    public record RejectWithdrawal(@NotBlank @Size(max=500) String reason) {}
+    public record PayWithdrawal(@NotBlank @Size(max=120) String bankTransactionId,
+                                @NotBlank @Size(max=32) String bankCode,
+                                @NotBlank @Size(max=64) String accountNumber,
+                                @NotBlank @Size(max=160) String accountName,
+                                @NotNull @DecimalMin("1") BigDecimal amount,
+                                @Size(max=500) String note) {}
+    public record RejectWithdrawal(@NotBlank @Size(max=500) String reason, boolean noTransferConfirmed) {}
     public record Transfer(@NotNull @DecimalMin(value="0.01") BigDecimal amount) {}
     public record TopUp(@NotNull @DecimalMin(value="0.01") BigDecimal amount) {}
 }

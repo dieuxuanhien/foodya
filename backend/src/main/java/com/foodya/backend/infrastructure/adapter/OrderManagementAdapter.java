@@ -1,5 +1,6 @@
 package com.foodya.backend.infrastructure.adapter;
 
+import com.foodya.backend.application.dto.BatchStopView;
 import com.foodya.backend.application.dto.PaginatedResult;
 import com.foodya.backend.application.ports.out.OrderManagementPort;
 import com.foodya.backend.domain.value_objects.OrderStatus;
@@ -7,15 +8,20 @@ import com.foodya.backend.domain.entities.Order;
 import com.foodya.backend.infrastructure.mapper.OrderMapper;
 import com.foodya.backend.infrastructure.persistence.models.OrderPersistenceModel;
 import com.foodya.backend.infrastructure.repository.OrderManagementRepository;
+import com.foodya.backend.infrastructure.persistence.models.DriverOnlineSessionPersistenceModel;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
  * Adapter: OrderManagementPort Implementation
@@ -31,8 +37,11 @@ public class OrderManagementAdapter implements OrderManagementPort {
 
     private final OrderManagementRepository repository;
     private final OrderMapper mapper;
+    private final EntityManager entityManager;
 
-    public OrderManagementAdapter(OrderManagementRepository repository, OrderMapper mapper) {
+    public OrderManagementAdapter(OrderManagementRepository repository, OrderMapper mapper,
+                                  EntityManager entityManager) {
+        this.entityManager = entityManager;
         this.repository = repository;
         this.mapper = mapper;
     }
@@ -73,6 +82,36 @@ public class OrderManagementAdapter implements OrderManagementPort {
                 .stream()
                 .map(mapper::toDomain)
                 .toList();
+    }
+
+    @Override
+    @Transactional
+    public <T> T withAssignmentLocks(Collection<UUID> orderIds, UUID sessionId,
+                                     Supplier<T> work) {
+        // Matrix calculation and solving can take seconds. Refresh even with an open request session.
+        orderIds.stream().distinct().sorted().forEach(id -> lockCurrent(OrderPersistenceModel.class, id));
+        lockCurrent(DriverOnlineSessionPersistenceModel.class, sessionId);
+        return work.get();
+    }
+
+    @Override
+    @Transactional
+    public <T> T withOrderLock(UUID orderId, Supplier<T> work) {
+        lockCurrent(OrderPersistenceModel.class, orderId);
+        return work.get();
+    }
+
+    private <T> void lockCurrent(Class<T> type, UUID id) {
+        T row = entityManager.find(type, id);
+        if (row == null || entityManager.getLockMode(row) == LockModeType.PESSIMISTIC_WRITE) return;
+        // Do not discard earlier transitions when called within a larger transaction.
+        entityManager.flush();
+        entityManager.refresh(row, LockModeType.PESSIMISTIC_WRITE);
+    }
+
+    @Override
+    public List<BatchStopView> findDriverStops(UUID batchId, UUID driverId) {
+        return repository.findDriverStops(batchId, driverId);
     }
 
     @Override

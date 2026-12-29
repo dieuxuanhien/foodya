@@ -1,5 +1,6 @@
 package com.foodya.backend.infrastructure.repository;
 
+import com.foodya.backend.application.dto.BatchStopView;
 import com.foodya.backend.domain.value_objects.OrderStatus;
 import com.foodya.backend.infrastructure.persistence.models.OrderPersistenceModel;
 import org.springframework.data.domain.Page;
@@ -29,8 +30,18 @@ public interface OrderManagementRepository extends JpaRepository<OrderPersistenc
 
     List<OrderPersistenceModel> findByStatusInOrderByPlacedAtAsc(Collection<OrderStatus> statuses);
 
-    @Query("SELECT o FROM OrderPersistenceModel o WHERE o.status = com.foodya.backend.domain.value_objects.OrderStatus.ACCEPTED AND o.driverUserId IS NULL AND o.batchId IS NULL ORDER BY o.placedAt ASC")
+    @Query("SELECT o FROM OrderPersistenceModel o WHERE " +
+           "o.status IN (com.foodya.backend.domain.value_objects.OrderStatus.ACCEPTED, " +
+           "com.foodya.backend.domain.value_objects.OrderStatus.PREPARING) " +
+           "AND o.driverUserId IS NULL AND o.batchId IS NULL ORDER BY o.placedAt ASC, o.id ASC")
     List<OrderPersistenceModel> findEligibleForBatching();
+
+    @Query("""
+            select new com.foodya.backend.application.dto.BatchStopView(o.id, r.name, o.deliveryAddress)
+            from OrderPersistenceModel o join RestaurantPersistenceModel r on r.id = o.restaurantId
+            where o.batchId = :batchId and o.driverUserId = :driverId
+            """)
+    List<BatchStopView> findDriverStops(UUID batchId, UUID driverId);
 
     List<OrderPersistenceModel> findByStatusAndPlacedAtBeforeOrderByPlacedAtAsc(OrderStatus status,
                                                                                java.time.OffsetDateTime before);

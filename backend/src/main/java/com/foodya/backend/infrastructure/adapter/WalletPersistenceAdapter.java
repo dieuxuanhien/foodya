@@ -1,5 +1,6 @@
 package com.foodya.backend.infrastructure.adapter;
 
+import com.foodya.backend.domain.value_objects.TransferEvidence;
 import com.foodya.backend.application.exception.ConflictException;
 import com.foodya.backend.application.exception.NotFoundException;
 import com.foodya.backend.application.ports.out.WalletPort;
@@ -135,8 +136,11 @@ public class WalletPersistenceAdapter implements WalletPort {
 
     @Override
     @Transactional
-    public Withdrawal payWithdrawal(UUID withdrawalId, String bankTransactionId, String note, UUID adminUserId) {
+    public Withdrawal payWithdrawal(UUID withdrawalId, String bankTransactionId, String note, TransferEvidence evidence, UUID adminUserId) {
         Withdrawal req = lockWithdrawal(withdrawalId);
+        if (evidence == null || !evidence.matches(req.bankCode(), req.accountNumber(), req.accountName(), req.amount())) {
+            throw new ConflictException("Bank record does not match the withdrawal. Verify the transfer before recording it.");
+        }
         if ("PAID".equals(req.status())) {
             if (bankTransactionId.equals(req.bankTransactionId())) return req;
             throw new ConflictException("withdrawal was already recorded with a different bank transaction id");
@@ -163,9 +167,12 @@ public class WalletPersistenceAdapter implements WalletPort {
 
     @Override
     @Transactional
-    public Withdrawal rejectWithdrawal(UUID withdrawalId, String reason, UUID adminUserId) {
+    public Withdrawal rejectWithdrawal(UUID withdrawalId, String reason, boolean noTransferConfirmed, UUID adminUserId) {
         Withdrawal req = lockWithdrawal(withdrawalId);
         if (!"PENDING".equals(req.status()) && !"PROCESSING".equals(req.status())) throw new ConflictException("only pending or processing withdrawals can be rejected");
+        if ("PROCESSING".equals(req.status()) && !noTransferConfirmed) {
+            throw new ConflictException("Verify that no money was sent before releasing the reserved balance");
+        }
         Account wallet = lockAccount(req.walletId());
         BigDecimal after = wallet.balance().add(req.amount());
         jdbc.update("UPDATE wallet_accounts SET balance=?,updated_at=CURRENT_TIMESTAMP WHERE id=?", after, req.walletId());

@@ -12,6 +12,7 @@ import {
   type WithdrawalRequest,
 } from '../api/wallets';
 import { EmptyState, LoadingCenter, PageHeader, StatusBadge, formatCurrency, formatDate } from '../components/ui';
+import { emptyRecord, receiptFields, reviewBankRecord, type BankRecord } from './withdrawalReview';
 import SettlementHistory from '../components/SettlementHistory';
 
 const active = (row: WithdrawalRequest) => ['PENDING', 'PROCESSING'].includes(row.status);
@@ -167,14 +168,21 @@ function Withdrawals() {
 function WithdrawalDialog({ row, close }: { row: WithdrawalRequest; close: () => void }) {
   const client = useQueryClient();
   const [action, setAction] = useState<'pay' | 'reject' | 'review'>('review');
+  const [record, setRecord] = useState(emptyRecord);
+  const review = reviewBankRecord(row, record);
   const [bankId, setBankId] = useState('');
   const [text, setText] = useState('');
   const [checked, setChecked] = useState(false);
   const mutation = useMutation({
     mutationFn: (op: 'begin' | 'pay' | 'reject') => {
       if (op === 'begin') return beginWithdrawalTransfer(row.requestId);
-      if (op === 'reject') return rejectWithdrawal(row.requestId, text.trim());
-      return payWithdrawal(row.requestId, bankId.trim(), text.trim() || undefined);
+      if (op === 'reject') return rejectWithdrawal(row.requestId, text.trim(), checked);
+      return payWithdrawal(row.requestId, bankId.trim(), {
+        bankCode: record.bankCode.trim(),
+        accountName: record.accountName.trim(),
+        accountNumber: record.accountNumber.trim(),
+        amount: Number(record.amount),
+      }, text.trim() || undefined);
     },
     onSuccess: (response) => {
       client.setQueryData<Awaited<ReturnType<typeof getWithdrawals>>>(
@@ -189,6 +197,8 @@ function WithdrawalDialog({ row, close }: { row: WithdrawalRequest; close: () =>
           },
       );
       setAction('review');
+      setBankId('');
+      setRecord(emptyRecord);
       setChecked(false);
       setText('');
     },
@@ -279,22 +289,56 @@ function WithdrawalDialog({ row, close }: { row: WithdrawalRequest; close: () =>
         {active(row) && action !== 'review' ? (
           <>
             {paying && (
-              <label className="form-group">
-                Bank transaction ID
-                <input
-                  className="input"
-                  maxLength={120}
-                  value={bankId}
-                  onChange={(e) => setBankId(e.target.value)}
-                />
-              </label>
+              <>
+                <h3>Check the bank receipt</h3>
+                <p>Enter the values from the completed transfer. Use whole VND without separators.</p>
+                {(Object.keys(receiptFields) as (keyof BankRecord)[]).map((field) => (
+                  <label key={field} className="form-group">
+                    {receiptFields[field]}
+                    <input
+                      className="input"
+                      autoComplete="off"
+                      inputMode={field === 'amount' ? 'numeric' : 'text'}
+                      aria-invalid={review.mismatches.includes(receiptFields[field])}
+                      value={record[field]}
+                      onChange={(event) => {
+                        setRecord({ ...record, [field]: event.target.value });
+                        setChecked(false);
+                      }}
+                    />
+                  </label>
+                ))}
+                {review.mismatches.length > 0 && (
+                  <p role="alert" className="form-error">
+                    Mismatch in {review.mismatches.join(', ')}. Keep this request in processing and
+                    verify the bank record before taking further action. Do not transfer again.
+                  </p>
+                )}
+                <label className="form-group">
+                  Bank transaction ID
+                  <input
+                    className="input"
+                    maxLength={120}
+                    value={bankId}
+                    onChange={(e) => {
+                      setBankId(e.target.value);
+                      setChecked(false);
+                    }}
+                  />
+                </label>
+              </>
             )}
             <label className="form-group">
               {paying ? 'Receipt note (optional)' : 'Rejection reason'}
               <textarea className="input" maxLength={500} value={text} onChange={(e) => setText(e.target.value)} />
             </label>
             <label>
-              <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />{' '}
+              <input
+                type="checkbox"
+                disabled={busy || (paying && (!review.matches || !bankId.trim()))}
+                checked={checked}
+                onChange={(e) => setChecked(e.target.checked)}
+              />{' '}
               {paying
                 ? 'I verified the completed bank transfer, amount and recipient.'
                 : 'No money was sent. Return the reserved amount to this wallet.'}
@@ -305,6 +349,8 @@ function WithdrawalDialog({ row, close }: { row: WithdrawalRequest; close: () =>
                 disabled={busy}
                 onClick={() => {
                   setAction('review');
+                  setBankId('');
+                  setRecord(emptyRecord);
                   setChecked(false);
                   setText('');
                 }}
@@ -313,7 +359,7 @@ function WithdrawalDialog({ row, close }: { row: WithdrawalRequest; close: () =>
               </button>
               <button
                 className={paying ? 'btn btn-primary' : 'btn btn-danger'}
-                disabled={busy || !checked || (paying ? !bankId.trim() || !processing : !text.trim())}
+                disabled={busy || !checked || (paying ? !review.matches || !bankId.trim() || !processing : !text.trim())}
                 onClick={() => mutation.mutate(action)}
               >
                 {paying ? 'Record transfer' : 'Reject and return funds'}

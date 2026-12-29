@@ -1,5 +1,6 @@
 package com.foodya.backend.application.ports.in;
 
+import com.foodya.backend.application.dto.BatchStopView;
 import com.foodya.backend.domain.entities.BatchOrderItem;
 import com.foodya.backend.domain.entities.OrderBatch;
 import com.foodya.backend.domain.value_objects.BatchCycleResult;
@@ -32,6 +33,8 @@ public interface OrderBatchingUseCase {
      * Gets the items (orders) within a batch.
      */
     List<BatchOrderItem> getBatchItems(UUID batchId);
+
+    List<BatchStopView> getDriverStops(UUID batchId, UUID driverId);
 
     /**
      * Driver marks a pickup as complete for a specific order in a batch.

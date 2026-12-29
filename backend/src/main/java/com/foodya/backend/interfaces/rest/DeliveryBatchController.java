@@ -1,5 +1,6 @@
 package com.foodya.backend.interfaces.rest;
 
+import com.foodya.backend.application.dto.BatchStopView;
 import com.foodya.backend.application.ports.in.OrderBatchingUseCase;
 import com.foodya.backend.domain.entities.BatchOrderItem;
 import com.foodya.backend.domain.entities.OrderBatch;
@@ -15,6 +16,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * Driver-facing batch endpoints.
@@ -88,20 +90,28 @@ public class DeliveryBatchController {
     }
 
     private BatchApiResponse toBatchResponse(OrderBatch batch, List<BatchOrderItem> items) {
+        var stops = orderBatchingUseCase.getDriverStops(batch.getId(), batch.getDriverUserId()).stream()
+                .collect(Collectors.toMap(BatchStopView::orderId, stop -> stop));
         return new BatchApiResponse(
                 batch.getId(), batch.getDriverUserId(), batch.getStatus(),
                 batch.getPickupSequence(), batch.getDeliverySequence(),
                 batch.getTotalDistanceMeters(), batch.getTotalDurationSeconds(),
                 batch.getCreatedAt(), batch.getStartedAt(), batch.getCompletedAt(),
-                items.stream().map(this::toItemResponse).toList());
+                items.stream().map(item -> toItemResponse(item, stops.get(item.getOrderId()))).toList());
     }
 
     private BatchItemApiResponse toItemResponse(BatchOrderItem item) {
+        return toItemResponse(item, null);
+    }
+
+    private BatchItemApiResponse toItemResponse(BatchOrderItem item, BatchStopView stop) {
         return new BatchItemApiResponse(
                 item.getId(), item.getOrderId(),
                 item.getPickupIndex(), item.getDeliveryIndex(),
                 item.getEstimatedPickupAt(), item.getEstimatedDeliveryAt(),
                 item.getActualPickupAt(), item.getActualDeliveryAt(),
-                item.getItemStatus());
+                item.getItemStatus(),
+                stop == null ? null : stop.restaurantName(),
+                stop == null ? null : stop.deliveryAddress());
     }
 }

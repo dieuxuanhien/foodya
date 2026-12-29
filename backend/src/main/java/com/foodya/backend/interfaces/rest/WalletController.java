@@ -1,5 +1,6 @@
 package com.foodya.backend.interfaces.rest;
 
+import com.foodya.backend.domain.value_objects.TransferEvidence;
 import com.foodya.backend.application.dto.WalletTopUpView;
 import com.foodya.backend.application.ports.in.WalletUseCase;
 import com.foodya.backend.interfaces.rest.dto.ApiSuccessResponse;
@@ -40,17 +41,23 @@ public class WalletController {
         return ok(wallets.withdrawals(status).stream().map(WalletApiDtos.Withdrawal::from).toList(),request);
     }
     @PostMapping("/api/v1/admin/wallet-withdrawals/{id}/pay")
-    @Operation(summary="Record an external bank transfer")
+    @Operation(summary="Record a completed external transfer",
+            description="Enter the transaction ID, recipient, bank code, account number and VND amount from the bank record. "
+                    + "A mismatch leaves the withdrawal in processing. Retrying the same receipt is idempotent.")
     public ResponseEntity<ApiSuccessResponse<WalletApiDtos.Withdrawal>> pay(@PathVariable UUID id, @Valid @RequestBody WalletApiDtos.PayWithdrawal body, Authentication auth, HttpServletRequest request) {
-        return ok(WalletApiDtos.Withdrawal.from(wallets.payWithdrawal(id,body.bankTransactionId(),body.note(),CurrentUser.userId(auth))),request);
+        TransferEvidence evidence = new TransferEvidence(body.bankCode(), body.accountNumber(), body.accountName(), body.amount());
+        return ok(WalletApiDtos.Withdrawal.from(wallets.payWithdrawal(
+                id, body.bankTransactionId(), body.note(), evidence, CurrentUser.userId(auth))), request);
     }
     @PostMapping("/api/v1/admin/wallet-withdrawals/{id}/begin-transfer")
     public ResponseEntity<ApiSuccessResponse<WalletApiDtos.Withdrawal>> beginTransfer(@PathVariable UUID id,Authentication auth,HttpServletRequest request) {
         return ok(WalletApiDtos.Withdrawal.from(wallets.beginWithdrawalTransfer(id,CurrentUser.userId(auth))),request);
     }
+    @Operation(summary="Return a reserved withdrawal",
+            description="Processing requests require noTransferConfirmed=true after checking that no funds were sent.")
     @PostMapping("/api/v1/admin/wallet-withdrawals/{id}/reject")
     public ResponseEntity<ApiSuccessResponse<WalletApiDtos.Withdrawal>> reject(@PathVariable UUID id, @Valid @RequestBody WalletApiDtos.RejectWithdrawal body, Authentication auth, HttpServletRequest request) {
-        return ok(WalletApiDtos.Withdrawal.from(wallets.rejectWithdrawal(id,body.reason(),CurrentUser.userId(auth))),request);
+        return ok(WalletApiDtos.Withdrawal.from(wallets.rejectWithdrawal(id, body.reason(), body.noTransferConfirmed(), CurrentUser.userId(auth))),request);
     }
 
     @GetMapping({"/api/v1/customer/wallet", "/api/v1/merchant/wallet", "/api/v1/delivery/wallet"})

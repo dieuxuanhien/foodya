@@ -33,7 +33,7 @@ public interface OrderLifecycleUseCase {
 
     OrderDetailView deliveryAccept(UUID driverUserId, UUID orderId);
 
-    /** Driver declines an assignment; the order returns to ACCEPTED for reassignment. */
+    /** Release the driver for reassignment while preserving kitchen progress. */
     OrderDetailView deliveryReject(UUID driverUserId, UUID orderId);
 
     OrderDetailView deliveryUpdateStatus(UUID driverUserId, UUID orderId, OrderStatus targetStatus);

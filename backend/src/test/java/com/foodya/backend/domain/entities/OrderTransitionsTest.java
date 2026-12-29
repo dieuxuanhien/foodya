@@ -98,7 +98,15 @@ class OrderTransitionsTest {
             Order o = order(OrderStatus.PREPARING);
             o.setDriverUserId(UUID.randomUUID());
             o.releaseDriver();
-            assertThat(o.getStatus()).isEqualTo(OrderStatus.ACCEPTED);
+            assertThat(o.getStatus()).isEqualTo(OrderStatus.PREPARING);
+            assertThat(o.isAwaitingDriver()).isTrue();
+            UUID replacement = UUID.randomUUID();
+            o.assignDriver(replacement);
+            assertThat(o.getDriverUserId()).isEqualTo(replacement);
+            assertThat(o.getStatus()).isEqualTo(OrderStatus.PREPARING);
+            assertThatThrownBy(() -> o.assignDriver(UUID.randomUUID())).isInstanceOf(IllegalStateException.class);
+            o.deliveryStart();
+            assertThat(o.getStatus()).isEqualTo(OrderStatus.DELIVERING);
         }
 
         @Test

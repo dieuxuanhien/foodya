@@ -7,6 +7,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 
+import java.math.BigDecimal;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -74,6 +75,17 @@ public interface MenuItemRepository extends JpaRepository<MenuItemPersistenceMod
             where m.active = true and m.available = true and m.deletedAt is null
             """)
     List<MenuItemPersistenceModel> findByActiveTrueAndAvailableTrueAndDeletedAtIsNull();
+
+    @Query("""
+            select distinct m from MenuItemPersistenceModel m
+            left join fetch m.taxonomyCodes
+            where m.active = true and m.available = true and m.deletedAt is null
+              and m.restaurantId in :restaurantIds
+              and (m.id = :anchorId or m.price between coalesce(:minPrice, m.price) and coalesce(:maxPrice, m.price))
+            """)
+    List<MenuItemPersistenceModel> findRecommendationItems(@Param("restaurantIds") Collection<UUID> restaurantIds,
+            @Param("minPrice") BigDecimal minPrice, @Param("maxPrice") BigDecimal maxPrice,
+            @Param("anchorId") UUID anchorId);
 
     List<MenuItemPersistenceModel> findByRestaurantIdInAndActiveTrueAndDeletedAtIsNullAndNameContainingIgnoreCase(Collection<UUID> restaurantIds,
                                                                                                                     String keyword);

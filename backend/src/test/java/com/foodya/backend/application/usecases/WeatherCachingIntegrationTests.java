@@ -112,7 +112,7 @@ class WeatherCachingIntegrationTests {
 
         given(menuItemPort.findByActiveTrueAndDeletedAtIsNullAndNameContainingIgnoreCase(anyString()))
                 .willReturn(List.of(menuItem));
-        given(menuItemPort.findByActiveTrueAndAvailableTrueAndDeletedAtIsNull())
+        given(menuItemPort.findRecommendationItems(any(), any(), any(), any()))
                 .willReturn(List.of(menuItem));
 
         given(aiCatalogVectorPort.isReady()).willReturn(false);

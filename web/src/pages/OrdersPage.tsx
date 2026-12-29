@@ -6,12 +6,14 @@ import { PageHeader, LoadingCenter, EmptyState, StatusBadge, Pagination, Confirm
 
 const transitions: Record<string, string[]> = {
   PENDING: ['ACCEPTED', 'CANCELLED', 'FAILED'],
-  ACCEPTED: ['CANCELLED', 'FAILED'],
+  ACCEPTED: ['PREPARING', 'CANCELLED', 'FAILED'],
   ASSIGNED: ['PREPARING', 'CANCELLED', 'FAILED'],
   PREPARING: ['DELIVERING', 'CANCELLED', 'FAILED'],
   DELIVERING: ['SUCCESS', 'FAILED'],
   SUCCESS: [], FAILED: [], CANCELLED: [],
 };
+const availableStatuses = (order: Order) =>
+  (transitions[order.status] ?? []).filter(status => status !== 'DELIVERING' || order.driverUserId);
 const STATUS_OPTIONS = ['', ...Object.keys(transitions)];
 
 export default function OrdersPage() {
@@ -125,7 +127,7 @@ export default function OrdersPage() {
                         <button
                           id={`edit-status-${o.orderId}`}
                           className="btn btn-ghost btn-sm btn-icon"
-                          disabled={!transitions[o.status]?.length}
+                          disabled={!availableStatuses(o).length}
                           title="Update Status"
                           onClick={() => { setSelectedOrder(o); setEditStatus(''); }}
                         >
@@ -248,10 +250,17 @@ export default function OrdersPage() {
               <label className="form-label" htmlFor="new-status-select">New Status</label>
               <select id="new-status-select" className="select" value={editStatus} onChange={(e) => setEditStatus(e.target.value)}>
                 <option value="">Select a status</option>
-                {transitions[selectedOrder.status].map((s) => <option key={s} value={s}>{s}</option>)}
+                {availableStatuses(selectedOrder).map((s) => <option key={s} value={s}>{s}</option>)}
               </select>
             </div>
-            {selectedOrder.status === 'ACCEPTED' && <p>Use Delivery Batches to assign a driver.</p>}
+            {selectedOrder.driverUserId ? (
+              <dl className="operation-details">
+                <dt>Driver ID</dt><dd>{selectedOrder.driverUserId}</dd>
+                {selectedOrder.batchId && <><dt>Batch ID</dt><dd>{selectedOrder.batchId}</dd></>}
+              </dl>
+            ) : ['ACCEPTED', 'PREPARING'].includes(selectedOrder.status) && (
+              <p>Waiting for a driver. Run a cycle in Delivery Batches or wait for automatic dispatch.</p>
+            )}
             {editStatus === 'DELIVERING' && <p>Confirm pickup before saving. The merchant will be credited and COD orders will debit the driver’s advance wallet.</p>}
             <div className="modal-footer">
               <button className="btn btn-ghost" onClick={() => setSelectedOrder(null)}>Cancel</button>

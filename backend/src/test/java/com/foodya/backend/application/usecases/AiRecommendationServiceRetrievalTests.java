@@ -65,7 +65,7 @@ class AiRecommendationServiceRetrievalTests {
         when(aiCatalogVectorPort.isReady()).thenReturn(false);
         when(systemParameterPort.findById(anyString())).thenReturn(Optional.empty());
         when(restaurantPort.findAll()).thenReturn(List.of(restaurant()));
-        when(menuItemPort.findByActiveTrueAndAvailableTrueAndDeletedAtIsNull())
+        when(menuItemPort.findRecommendationItems(any(), any(), any(), any()))
                 .thenReturn(List.of(phoBo, phoGa, pizza, comChay));
         when(menuItemPort.findByActiveTrueAndDeletedAtIsNullAndNameContainingIgnoreCase(anyString()))
                 .thenReturn(List.of());
@@ -129,7 +129,7 @@ class AiRecommendationServiceRetrievalTests {
 
     @Test
     void retrieveReturnsEmptyListWhenTheCatalogIsEmpty() {
-        when(menuItemPort.findByActiveTrueAndAvailableTrueAndDeletedAtIsNull()).thenReturn(List.of());
+        when(menuItemPort.findRecommendationItems(any(), any(), any(), any())).thenReturn(List.of());
 
         List<AiRetrievalCandidate> candidates = service.retrieve(
                 new AiRetrievalRequest("bat ky mon gi", null, null, null));

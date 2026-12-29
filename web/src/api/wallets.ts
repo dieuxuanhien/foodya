@@ -61,11 +61,13 @@ export const getWalletTransactions = (ownerUserId: string, walletType: string) =
 export const getWithdrawals = (status?: string) =>
   api.get<{ data: WithdrawalRequest[] }>('/admin/wallet-withdrawals', { params: { status } });
 
-export const payWithdrawal = (id: string, bankTransactionId: string, note?: string) =>
-  api.post<{ data: WithdrawalRequest }>(`/admin/wallet-withdrawals/${id}/pay`, { bankTransactionId, note });
+export type TransferEvidence = Pick<WithdrawalRequest, 'bankCode' | 'accountNumber' | 'accountName' | 'amount'>;
+
+export const payWithdrawal = (id: string, bankTransactionId: string, evidence: TransferEvidence, note?: string) =>
+  api.post<{ data: WithdrawalRequest }>(`/admin/wallet-withdrawals/${id}/pay`, { ...evidence, bankTransactionId, note });
 
 export const beginWithdrawalTransfer = (id: string) =>
   api.post<{ data: WithdrawalRequest }>(`/admin/wallet-withdrawals/${id}/begin-transfer`);
 
-export const rejectWithdrawal = (id: string, reason: string) =>
-  api.post<{ data: WithdrawalRequest }>(`/admin/wallet-withdrawals/${id}/reject`, { reason });
+export const rejectWithdrawal = (id: string, reason: string, noTransferConfirmed: boolean) =>
+  api.post<{ data: WithdrawalRequest }>(`/admin/wallet-withdrawals/${id}/reject`, { reason, noTransferConfirmed });

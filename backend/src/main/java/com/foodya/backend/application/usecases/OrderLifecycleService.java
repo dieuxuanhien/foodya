@@ -10,6 +10,7 @@ import com.foodya.backend.application.exception.ForbiddenException;
 import com.foodya.backend.application.exception.NotFoundException;
 import com.foodya.backend.application.exception.ValidationException;
 import com.foodya.backend.application.ports.in.OrderLifecycleUseCase;
+import com.foodya.backend.application.ports.in.OrderBatchingUseCase;
 import com.foodya.backend.application.ports.in.WalletUseCase;
 import com.foodya.backend.application.ports.out.DeliveryRouteQueryPort;
 import com.foodya.backend.application.ports.out.DeliveryTrackingPointPort;
@@ -58,6 +59,7 @@ public class OrderLifecycleService implements OrderLifecycleUseCase {
     private final DeliveryRouteQueryPort deliveryRouteQueryPort;
     private final OrderClosureService orderClosureService;
     private final WalletUseCase walletUseCase;
+    private final OrderBatchingUseCase batching;
 
     public OrderLifecycleService(OrderManagementPort orderManagementPort,
                                  RestaurantPort restaurantPort,
@@ -70,7 +72,8 @@ public class OrderLifecycleService implements OrderLifecycleUseCase {
                                  DriverOnlineSessionPort driverOnlineSessionPort,
                                  DeliveryRouteQueryPort deliveryRouteQueryPort,
                                  OrderClosureService orderClosureService,
-                                 WalletUseCase walletUseCase) {
+                                 WalletUseCase walletUseCase,
+                                 OrderBatchingUseCase batching) {
         this.orderManagementPort = orderManagementPort;
         this.restaurantPort = restaurantPort;
         this.deliveryTrackingPointPort = deliveryTrackingPointPort;
@@ -83,6 +86,7 @@ public class OrderLifecycleService implements OrderLifecycleUseCase {
         this.deliveryRouteQueryPort = deliveryRouteQueryPort;
         this.orderClosureService = orderClosureService;
         this.walletUseCase = walletUseCase;
+        this.batching = batching;
     }
 
     public PaginatedResult<OrderSummaryView> customerOrders(UUID customerUserId, Integer page, Integer size) {
@@ -106,6 +110,11 @@ public class OrderLifecycleService implements OrderLifecycleUseCase {
     }
 
     public OrderDetailView cancelOrder(UUID customerUserId, UUID orderId, String cancelReason) {
+        return orderManagementPort.withOrderLock(orderId,
+                () -> cancelOrderLocked(customerUserId, orderId, cancelReason));
+    }
+
+    private OrderDetailView cancelOrderLocked(UUID customerUserId, UUID orderId, String cancelReason) {
         Order order = requireOrder(orderId);
         if (!order.getCustomerUserId().equals(customerUserId)) {
             throw new ForbiddenException("order does not belong to customer");
@@ -148,6 +157,11 @@ public class OrderLifecycleService implements OrderLifecycleUseCase {
     }
 
     public OrderDetailView merchantUpdateStatus(UUID merchantUserId, UUID orderId, OrderStatus targetStatus) {
+        return orderManagementPort.withOrderLock(orderId,
+                () -> merchantUpdateStatusLocked(merchantUserId, orderId, targetStatus));
+    }
+
+    private OrderDetailView merchantUpdateStatusLocked(UUID merchantUserId, UUID orderId, OrderStatus targetStatus) {
         Order order = requireOrder(orderId);
         assertMerchantOwnsOrder(merchantUserId, order.getRestaurantId());
 
@@ -156,17 +170,12 @@ public class OrderLifecycleService implements OrderLifecycleUseCase {
                 order.merchantAccept();
             } catch (IllegalStateException ex) {
                 throw new ValidationException("invalid merchant status transition",
-                        Map.of("status", "only PENDING->ACCEPTED or ASSIGNED->PREPARING is allowed"));
+                        Map.of("status", "only PENDING orders can be accepted"));
             }
             Order saved = orderManagementPort.save(order);
             publishOrderEvent(saved, "ORDER_ACCEPTED", "Order " + saved.getOrderCode() + " accepted");
 
-            // Phase 5: Driver assignment is now handled by the batch scheduler
-            // (OrderBatchingService → BatchSchedulerJob). The scheduler collects all
-            // ACCEPTED orders and runs VRPPD-TW optimization for batched assignment.
-            // Immediate single-assignment fallback is also handled by the scheduler
-            // for urgent orders that have waited too long.
-
+            // Dispatch can take place before or after the kitchen starts preparing.
             return toDetail(saved);
         }
         if (targetStatus == OrderStatus.PREPARING) {
@@ -186,6 +195,11 @@ public class OrderLifecycleService implements OrderLifecycleUseCase {
     }
 
     public OrderDetailView merchantReject(UUID merchantUserId, UUID orderId, String reason) {
+        return orderManagementPort.withOrderLock(orderId,
+                () -> merchantRejectLocked(merchantUserId, orderId, reason));
+    }
+
+    private OrderDetailView merchantRejectLocked(UUID merchantUserId, UUID orderId, String reason) {
         Order order = requireOrder(orderId);
         assertMerchantOwnsOrder(merchantUserId, order.getRestaurantId());
         UUID batchId = order.getBatchId();
@@ -211,21 +225,26 @@ public class OrderLifecycleService implements OrderLifecycleUseCase {
     }
 
     public OrderDetailView deliveryAccept(UUID driverUserId, UUID orderId) {
+        return orderManagementPort.withOrderLock(orderId, () -> deliveryAcceptLocked(driverUserId, orderId));
+    }
+
+    private OrderDetailView deliveryAcceptLocked(UUID driverUserId, UUID orderId) {
         Order order = requireOrder(orderId);
-        if (order.getDriverUserId() != null && !order.getDriverUserId().equals(driverUserId)) {
-            throw new ForbiddenException("order is assigned to another driver");
-        }
+        assertAssignedDriver(driverUserId, order);
         try {
             order.deliveryAcceptAssignment();
         } catch (IllegalStateException ex) {
-            throw new ValidationException("order is not assignable", Map.of("status", "must be ASSIGNED"));
+            throw new ValidationException("order is not assignable", Map.of("status", "must be ASSIGNED or PREPARING"));
         }
-        Order saved = orderManagementPort.save(order);
-        publishOrderEvent(saved, "ORDER_ASSIGNED", "Order " + saved.getOrderCode() + " accepted by driver");
-        return toDetail(saved);
+        publishOrderEvent(order, "ORDER_ASSIGNED", "Order " + order.getOrderCode() + " accepted by driver");
+        return toDetail(order);
     }
 
     public OrderDetailView deliveryReject(UUID driverUserId, UUID orderId) {
+        return orderManagementPort.withOrderLock(orderId, () -> deliveryRejectLocked(driverUserId, orderId));
+    }
+
+    private OrderDetailView deliveryRejectLocked(UUID driverUserId, UUID orderId) {
         Order order = requireOrder(orderId);
         assertAssignedDriver(driverUserId, order);
         UUID batchId = order.getBatchId();
@@ -242,8 +261,24 @@ public class OrderLifecycleService implements OrderLifecycleUseCase {
     }
 
     public OrderDetailView deliveryUpdateStatus(UUID driverUserId, UUID orderId, OrderStatus targetStatus) {
+        return orderManagementPort.withOrderLock(orderId, () -> deliveryUpdateStatusLocked(driverUserId, orderId, targetStatus));
+    }
+
+    private OrderDetailView deliveryUpdateStatusLocked(UUID driverUserId, UUID orderId, OrderStatus targetStatus) {
         Order order = requireOrder(orderId);
         assertAssignedDriver(driverUserId, order);
+        // The same order can be opened from the assignments list or the batch screen.
+        UUID currentBatch = order.getBatchId();
+        if (currentBatch != null) {
+            switch (targetStatus) {
+                case DELIVERING -> batching.markPickupComplete(currentBatch, orderId, driverUserId);
+                case SUCCESS -> batching.markDeliveryComplete(currentBatch, orderId, driverUserId);
+                case FAILED -> batching.markDeliveryFailed(currentBatch, orderId, driverUserId, "delivery failed");
+                default -> throw new ValidationException("invalid delivery status transition",
+                        Map.of("status", "must be DELIVERING, SUCCESS or FAILED"));
+            }
+            return toDetail(requireOrder(orderId));
+        }
         if (targetStatus == OrderStatus.DELIVERING) {
             // Reject pickup before advancing state if the driver's advance wallet cannot cover the COD float.
             walletUseCase.fundCodPickup(orderId, driverUserId);
@@ -251,7 +286,7 @@ public class OrderLifecycleService implements OrderLifecycleUseCase {
                 order.deliveryStart();
             } catch (IllegalStateException ex) {
                 throw new ValidationException("invalid delivery status transition",
-                        Map.of("status", "allowed: ASSIGNED->DELIVERING and DELIVERING->SUCCESS|FAILED"));
+                        Map.of("status", "allowed: ASSIGNED|PREPARING->DELIVERING and DELIVERING->SUCCESS|FAILED"));
             }
             Order saved = orderManagementPort.save(order);
             publishOrderEvent(saved, "ORDER_DELIVERING", "Order " + saved.getOrderCode() + " is delivering");
@@ -265,7 +300,7 @@ public class OrderLifecycleService implements OrderLifecycleUseCase {
                 orderClosureService.settleCodPayment(order, targetStatus);
             } catch (IllegalStateException ex) {
                 throw new ValidationException("invalid delivery status transition",
-                        Map.of("status", "allowed: ASSIGNED->DELIVERING and DELIVERING->SUCCESS|FAILED"));
+                        Map.of("status", "allowed: ASSIGNED|PREPARING->DELIVERING and DELIVERING->SUCCESS|FAILED"));
             }
             Order saved = orderManagementPort.save(order);
             if (targetStatus == OrderStatus.FAILED) {
@@ -282,16 +317,17 @@ public class OrderLifecycleService implements OrderLifecycleUseCase {
         }
 
         throw new ValidationException("invalid delivery status transition",
-                Map.of("status", "allowed: ASSIGNED->DELIVERING and DELIVERING->SUCCESS|FAILED"));
+                Map.of("status", "allowed: ASSIGNED|PREPARING->DELIVERING and DELIVERING->SUCCESS|FAILED"));
     }
 
     public OrderTrackingPointView addTrackingPoint(UUID driverUserId, UUID orderId,
                                                    BigDecimal lat, BigDecimal lng, OffsetDateTime recordedAt) {
         Order order = requireOrder(orderId);
         assertAssignedDriver(driverUserId, order);
-        if (order.getStatus() != OrderStatus.ASSIGNED && order.getStatus() != OrderStatus.DELIVERING) {
+        if (order.getStatus() != OrderStatus.ASSIGNED && order.getStatus() != OrderStatus.PREPARING
+                && order.getStatus() != OrderStatus.DELIVERING) {
             throw new ValidationException("tracking point is not allowed in current state",
-                    Map.of("status", "must be ASSIGNED or DELIVERING"));
+                    Map.of("status", "must be ASSIGNED, PREPARING or DELIVERING"));
         }
 
         DeliveryTrackingPoint point = new DeliveryTrackingPoint();

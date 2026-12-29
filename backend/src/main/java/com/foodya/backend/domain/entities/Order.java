@@ -235,14 +235,18 @@ public class Order {
         status = OrderStatus.PREPARING;
     }
 
-    /**
-     * Auto-assigns a driver to this order (called by the matching algorithm).
-     * Transitions ACCEPTED → ASSIGNED and records the driver.
-     */
+    public boolean isAwaitingDriver() {
+        return (status == OrderStatus.ACCEPTED || status == OrderStatus.PREPARING)
+                && driverUserId == null && batchId == null;
+    }
+
+    /** Dispatch and kitchen progress are independent until pickup. */
     public void assignDriver(UUID driverUserId) {
-        requireStatus(OrderStatus.ACCEPTED, "assign driver");
+        if (!isAwaitingDriver() || driverUserId == null) {
+            throw invalidTransition("assign driver");
+        }
         this.driverUserId = driverUserId;
-        this.status = OrderStatus.ASSIGNED;
+        if (status == OrderStatus.ACCEPTED) status = OrderStatus.ASSIGNED;
     }
 
     /** Driver confirms the order assigned to them. The caller verifies it is the assigned driver. */
@@ -252,11 +256,7 @@ public class Order {
         }
     }
 
-    /**
-     * Releases the order from its driver so the batch scheduler can assign it again. Only possible
-     * before pickup. A kitchen that already started cooking goes back to ACCEPTED, so the merchant
-     * marks it as preparing again once a new driver is assigned.
-     */
+    /** Reassignment must not reset kitchen progress or reopen customer cancellation. */
     public void releaseDriver() {
         if (status != OrderStatus.ASSIGNED && status != OrderStatus.PREPARING) {
             throw invalidTransition("release driver");
@@ -265,7 +265,8 @@ public class Order {
         this.batchId = null;
         this.batchPickupIndex = null;
         this.batchDeliveryIndex = null;
-        this.status = OrderStatus.ACCEPTED;
+        this.estimatedDeliveryAt = null;
+        if (status == OrderStatus.ASSIGNED) status = OrderStatus.ACCEPTED;
     }
 
     /** Pickup: the driver leaves the restaurant, whether or not the merchant marked it as preparing. */
@@ -534,14 +535,15 @@ public class Order {
         return new IllegalStateException("invalid payment transition for " + action + " from status " + paymentStatus);
     }
 
-    private static boolean isValidAdminTransition(OrderStatus current, OrderStatus target) {
+    public static boolean isValidAdminTransition(OrderStatus current, OrderStatus target) {
         if (current == target) {
             return true;
         }
 
         return switch (current) {
             case PENDING -> target == OrderStatus.ACCEPTED || target == OrderStatus.CANCELLED || target == OrderStatus.FAILED;
-            case ACCEPTED -> target == OrderStatus.ASSIGNED || target == OrderStatus.CANCELLED || target == OrderStatus.FAILED;
+            case ACCEPTED -> target == OrderStatus.ASSIGNED || target == OrderStatus.PREPARING
+                    || target == OrderStatus.CANCELLED || target == OrderStatus.FAILED;
             case ASSIGNED -> target == OrderStatus.PREPARING
                     || target == OrderStatus.CANCELLED
                     || target == OrderStatus.FAILED;
