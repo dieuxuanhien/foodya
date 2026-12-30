@@ -22,7 +22,7 @@ class DemoDispatchMigrationTests {
     @Test
     void upgradeSeedsOneClosedTripAndSearchableDishes() throws Exception {
         Flyway.configure().dataSource(source).target("49").load().migrate();
-        var flyway = Flyway.configure().dataSource(source).load();
+        var flyway = Flyway.configure().dataSource(source).target("50").load();
         assertThat(flyway.migrate().migrationsExecuted).isEqualTo(1);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         assertThat(db.queryForList("SELECT CAST(price AS INTEGER)" + DEMO_ITEMS + " ORDER BY price", Integer.class))

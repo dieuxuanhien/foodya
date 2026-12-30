@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Foodya · SePay Sandbox</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#182e28;background:#f6f5ee;font:16px/1.5 system-ui,sans-serif}
+main,header{width:min(920px,92%);margin:auto}header{display:flex;align-items:center;justify-content:space-between;padding:26px 0;border-bottom:1px solid #d9dfd7}
+.logo{font-size:27px;letter-spacing:-1.5px;font-weight:900;color:#175743}.tag{border:1px solid #d8dcd5;border-radius:24px;font-size:13px;padding:6px 14px;background:white}
+main{padding:clamp(20px,6vh,68px) 0 36px}.panel{background:#fff;border:1px solid #dde3db;border-radius:24px;display:grid;grid-template-columns:1fr 1fr;overflow:hidden}
+section,aside{padding:clamp(23px,4vw,44px)}aside{background:#e5f2eb;display:flex;align-items:center;flex-direction:column;text-align:center;justify-content:center;gap:12px}
+h1{font-size:clamp(27px,4vw,36px);line-height:1.2;margin:10px 0 22px;letter-spacing:-1px}small,p,dt{color:#56675f}small{font-weight:700;letter-spacing:1px}dl{margin:25px 0}dl div{display:flex;justify-content:space-between;border-bottom:1px solid #e9ebe6;padding:12px 0;gap:8px;flex-wrap:wrap}dd{margin:0;font-weight:600}
+strong{font-size:34px;letter-spacing:-1px}code{overflow-wrap:anywhere;font-size:16px;letter-spacing:1px}button{border:0;background:#155943;color:white;border-radius:13px;padding:14px 20px;width:100%;font:inherit;font-weight:650;cursor:pointer}button:disabled{opacity:.55;cursor:wait}button:hover:enabled{background:#103d30}
+#qr{width:min(232px,100%);background:white;border:12px solid white;border-radius:16px}#note{font-size:14px;margin:0 auto;max-width:295px}#state{font-weight:650;color:#96511c}#state.ok{color:#166e4e}#more{background:transparent;color:#155943}#notice{color:#9f411f;margin-top:12px;font-size:14px}
+@media(max-width:680px){.panel{grid-template-columns:1fr}header{padding:14px 0}main{padding-top:16px}#qr{width:170px}dl{margin:12px 0}dl div{padding:7px 0}h1{margin:6px 0 14px}section,aside{padding:18px}}
+</style>
+<header><span class="logo">foodya.</span><span class="tag">SePay · Sandbox</span></header>
+<main>
+<div class="panel">
+<section>
+<small>API SMOKE BISTRO</small>
+<h1>Thanh toán đơn thử</h1>
+<strong id="total">—</strong>
+<dl>
+<div><dt>Đơn hàng</dt><dd id="order">—</dd></div>
+<div><dt>Thanh toán</dt><dd><span id="bank">SePay Sandbox</span></dd></div>
+<div><dt>Nội dung</dt><dd><code id="code">—</code></dd></div>
+<div><dt>Trạng thái</dt><dd id="state" role="status">Chưa tạo đơn</dd></div>
+</dl>
+<label style="display:block;margin:14px 0"><input id="direct" type="checkbox"> Dùng QR ACB và mô phỏng tại đây</label>
+<button id="action">Tạo đơn thanh toán</button>
+<button id="more" hidden>Tạo đơn khác</button>
+<div id="notice" role="alert"></div>
+</section>
+<aside>
+<svg id="icon" width="96" height="96" viewBox="0 0 64 64" fill="none" stroke="#175743" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><rect x="7" y="7" width="20" height="20" rx="4"/><rect x="37" y="7" width="20" height="20" rx="4"/><rect x="7" y="37" width="20" height="20" rx="4"/><path d="M38 38h9v9h10m-19 0v10h9m10-19v2m0 16v1M17 16v2m30-2v2M17 46v2"/></svg>
+<img hidden id="qr" alt="Thẻ · VietQR · NAPAS">
+<b id="heading">Thẻ · VietQR · NAPAS</b>
+<p id="note">Chọn phương thức trên trang SePay Sandbox. Chỉ dùng dữ liệu thử nghiệm.</p>
+</aside>
+</div>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+let token, timer, busy=false;
+let item=JSON.parse(sessionStorage.getItem('foodya-order')||'null');
+const ref=()=>item.transactionRef;
+async function login(){
+ const res=await fetch('/api/v1/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({usernameOrEmail:'api_customer',password:'Strong@123'})});
+ if(!res.ok)throw Error('Không đăng nhập được tài khoản mẫu.');
+ token=(await res.json()).data.accessToken;
+}
+async function api(path,body,headers={},retry=true){
+ if(!token)await login();
+ const res=await fetch('/api/v1/customer/orders'+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token,...headers},body:body?JSON.stringify(body):undefined});
+ if(res.status===401&&retry){token=null;return api(path,body,headers,false)}
+ const result=await res.json();
+ if(!res.ok)throw Error(result.message||'Không xử lý được yêu cầu. Kiểm tra backend và CLI SePay.');
+ return result.data||result;
+}
+function save(){sessionStorage.setItem('foodya-order',JSON.stringify(item))}
+function show(){
+ const hosted=ref().startsWith('FDG');
+ el('bank').textContent=hosted?'SePay Sandbox':'ACB · Test';
+ el('note').textContent=hosted?'Chỉ dùng dữ liệu thử nghiệm trên trang SePay.':'Dùng nút mô phỏng. Không quét bằng ứng dụng ngân hàng thật.';
+ el('direct').checked=!hosted;
+ el('direct').parentElement.hidden=true;
+ el('total').textContent=item.amount.toLocaleString('vi-VN')+' đ';
+ el('order').textContent=item.orderCode;el('code').textContent=ref();
+ el('state').textContent='Chờ chuyển khoản';el('state').className='';
+ el('qr').hidden=hosted||!item.paymentUrl;
+ if(!hosted&&item.paymentUrl)el('qr').src=item.paymentUrl;
+ el('icon').style.display=!hosted&&item.paymentUrl?'none':'';
+ el('heading').textContent=hosted?'Thẻ · VietQR · NAPAS':'QR ACB thử nghiệm';
+ el('action').textContent=hosted?'Thanh toán trên SePay ↗':'Mô phỏng chuyển khoản';
+ if(hosted)el('state').textContent='Chờ thanh toán';
+ el('action').disabled=false;el('more').hidden=false;
+}
+async function check(){
+ clearTimeout(timer);
+ const current=item;
+ if(!current)return;
+ try{
+  const status=await api('/'+current.orderId+'/payment-status');
+  if(item!==current)return;
+  if(status.orderPaymentStatus==='PAID'&&status.transactionStatus==='COMPLETED'&&
+     status.paymentMethod==='SEPAY'&&status.transactionRef===ref()){
+   el('state').textContent='Đã thanh toán';el('state').className='ok';el('heading').textContent='Foodya đã xác nhận';
+   el('qr').hidden=true;el('icon').style.display='';el('action').textContent='Tạo đơn tiếp theo';el('action').disabled=false;
+   el('more').hidden=true;el('direct').parentElement.hidden=false;el('notice').textContent='';item.paid=true;save();return;
+  }
+  if(status.transactionStatus!=='PROCESSING'||status.transactionRef!==ref()){
+   el('state').textContent='Đã kết thúc';el('action').disabled=true;
+   el('qr').hidden=true;el('icon').style.display='';el('heading').textContent='Mã đã hết hiệu lực';return;
+  }
+ }catch(e){el('notice').textContent='Chưa đọc được đơn. Nếu vừa khởi động lại, hãy tạo đơn khác.'}
+ if(item===current)timer=setTimeout(check,2500);
+}
+async function create(){
+ clearTimeout(timer);
+ let key=sessionStorage.getItem('foodya-key')||crypto.randomUUID();sessionStorage.setItem('foodya-key',key);
+ const order=await api('',{deliveryAddress:'Foodya · Sandbox',deliveryLatitude:10.776,deliveryLongitude:106.701},{'Idempotency-Key':key});
+ const pay=await api('/'+order.orderId+'/pay',{paymentMethod:el('direct').checked?'SEPAY_QR':'SEPAY'});
+ item={...pay,orderCode:order.orderCode};sessionStorage.removeItem('foodya-key');
+ history.replaceState(null,'','?order='+order.orderId);
+ save();show();check();
+}
+async function act(another){
+ if(busy)return;
+ busy=true;el('notice').textContent='';el('action').disabled=true;el('more').disabled=true;
+ try{
+  if(!item||item.paid||another)await create();
+  else if(/^FDG[A-F0-9]{24}$/.test(ref()))window.open('/api/v1/payments/sepay/checkout/'+ref(),'_blank','noopener,noreferrer');
+  else {
+   el('action').textContent='Đang đối chiếu với SePay…';
+   await api('/'+item.orderId+'/sepay-simulation',{transactionRef:ref()});
+   if(!item.paid){el('state').textContent='Chờ xác nhận';el('action').textContent='Kiểm tra lại';item.sent=true;save();await check()}
+  }
+ }catch(e){
+  if(!item?.paid)el('notice').textContent=e.message;
+  if(item&&!item.paid&&!item.sent)el('action').textContent='Thử lại';
+ }
+ finally{busy=false;el('action').disabled=false;el('more').disabled=false}
+}
+el('qr').onerror=()=>{el('qr').hidden=true;el('heading').textContent='Không tải được ảnh QR. Vẫn có thể mô phỏng.'};
+el('action').onclick=()=>act(false);
+el('more').onclick=()=>act(true);
+async function openOrder(id){
+ item=null;busy=true;el('action').disabled=true;el('state').textContent='Đang tải đơn…';
+ try{
+  if(!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id))throw Error('Mã đơn không hợp lệ.');
+  const order=await api('/'+id);
+  const status=await api('/'+id+'/payment-status');
+  if(!/^(?:FDO[A-Z0-9]{7}|FDG[A-F0-9]{24})$/.test(status.transactionRef))throw Error('Đơn này chưa có mã SePay.');
+  const paid=status.orderPaymentStatus==='PAID'&&status.transactionStatus==='COMPLETED'&&status.paymentMethod==='SEPAY';
+  if(!paid&&(!['PENDING','ACCEPTED'].includes(order.status)||status.transactionStatus!=='PROCESSING'||
+      status.orderPaymentStatus!=='UNPAID'))throw Error('Đơn đã đóng hoặc mã thanh toán đã hết hiệu lực.');
+  const payment=paid?{orderId:id,amount:order.totalAmount,transactionRef:status.transactionRef}:
+    await api('/'+id+'/pay',{paymentMethod:status.transactionRef.startsWith('FDG')?'SEPAY':'SEPAY_QR'});
+  if(payment.transactionRef!==status.transactionRef)throw Error('Mã thanh toán đã thay đổi. Hãy tải lại trang.');
+  item={...payment,orderCode:order.orderCode,paid};
+  save();show();await check();
+ }catch(e){
+  el('state').textContent='Không mở được đơn';el('notice').textContent=e.message;
+  el('action').textContent='Tạo đơn khác';el('action').disabled=false;
+ }finally{busy=false}
+}
+const orderId=new URLSearchParams(location.search).get('order');
+if(orderId!==null)openOrder(orderId);
+else if(item){show();if(item.sent)el('action').textContent='Kiểm tra lại';check()}
+</script>
+</html>

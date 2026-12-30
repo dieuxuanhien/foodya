@@ -35,8 +35,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.datasource.url=jdbc:h2:mem:foodya_openapi;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
-        "foodya.vnpay.tmn-code=TESTCODE",
-        "foodya.vnpay.hash-secret=test-only-smoke-signing-key"
+        "foodya.sepay.sandbox-enabled=true", "foodya.sepay.account=1234567890", "foodya.sepay.webhook-secret=fixture"
 })
 @ActiveProfiles("test")
 class OpenApiLiveRouteSmokeIntegrationTests {
@@ -299,10 +298,14 @@ class OpenApiLiveRouteSmokeIntegrationTests {
             case "GET /api/v1/customer/orders/{orderId}/batch-info" -> assertNot5xx(request("GET", "/api/v1/customer/orders/" + SEEDED_ASSIGNED_ORDER_ID + "/batch-info", auth.customerAccess, null));
             case "GET /api/v1/customer/orders/{orderId}/route" -> assertNot5xx(request("GET", "/api/v1/customer/orders/" + SEEDED_ASSIGNED_ORDER_ID + "/route", auth.customerAccess, null));
             case "POST /api/v1/customer/orders/{orderId}/pay" -> assertNot5xx(request("POST", "/api/v1/customer/orders/" + SEEDED_ASSIGNED_ORDER_ID + "/pay", auth.customerAccess,
-                    "{\"paymentMethod\":\"VNPAY_QR\"}"));
+                    "{\"paymentMethod\":\"SEPAY_QR\"}"));
             case "GET /api/v1/customer/orders/{orderId}/payment-status" -> assertNot5xx(request("GET", "/api/v1/customer/orders/" + SEEDED_ASSIGNED_ORDER_ID + "/payment-status", auth.customerAccess, null));
-            case "GET /api/v1/payments/vnpay/callback" -> assertNot5xx(request("GET", "/api/v1/payments/vnpay/callback?vnp_TxnRef=x&vnp_ResponseCode=00", null, null));
-            case "GET /api/v1/payments/vnpay/return" -> assertNot5xx(request("GET", "/api/v1/payments/vnpay/return?vnp_TxnRef=x&vnp_ResponseCode=00", null, null));
+            case "GET /api/v1/payments/sepay/checkout/{ref}" -> assertNot5xx(request("GET", "/api/v1/payments/sepay/checkout/unknown", null, null));
+            case "GET /api/v1/payments/sepay/return/{ref}" -> assertNot5xx(request("GET", "/api/v1/payments/sepay/return/unknown", null, null));
+            case "POST /api/v1/payments/sepay/ipn" -> assertNot5xx(request("POST", "/api/v1/payments/sepay/ipn", null, "{}"));
+            case "POST /api/v1/payouts/sepay/callback" -> assertNot5xx(request("POST", "/api/v1/payouts/sepay/callback", null, "{}"));
+            case "POST /api/v1/admin/wallet-withdrawals/{id}/sepay" -> assertNot5xx(request("POST", "/api/v1/admin/wallet-withdrawals/" + randomId + "/sepay", auth.adminAccess, null));
+            case "POST /api/v1/payments/sepay/callback" -> assertNot5xx(request("POST", "/api/v1/payments/sepay/callback", null, "{}"));
             case "GET /api/v1/delivery/orders/{orderId}/route" -> assertNot5xx(request("GET", "/api/v1/delivery/orders/" + SEEDED_ASSIGNED_ORDER_ID + "/route", auth.deliveryAccess, null));
             case "GET /api/v1/admin/batches" -> assertNot5xx(request("GET", "/api/v1/admin/batches", auth.adminAccess, null));
             case "GET /api/v1/admin/batches/{batchId}" -> assertNot5xx(request("GET", "/api/v1/admin/batches/" + randomId, auth.adminAccess, null));

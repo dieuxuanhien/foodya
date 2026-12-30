@@ -3,6 +3,7 @@ package com.foodya.backend.interfaces.rest;
 import com.foodya.backend.domain.value_objects.TransferEvidence;
 import com.foodya.backend.application.dto.WalletTopUpView;
 import com.foodya.backend.application.ports.in.WalletUseCase;
+import com.foodya.backend.application.ports.in.PayoutUseCase;
 import com.foodya.backend.interfaces.rest.dto.ApiSuccessResponse;
 import com.foodya.backend.interfaces.rest.dto.WalletApiDtos;
 import com.foodya.backend.interfaces.rest.support.CurrentUser;
@@ -24,7 +25,26 @@ import java.util.UUID;
 @Tag(name="Wallets", description="Foodya customer, merchant and driver wallets, partial withdrawal requests and receipts")
 public class WalletController {
     private final WalletUseCase wallets;
-    public WalletController(WalletUseCase wallets) { this.wallets = wallets; }
+    private final PayoutUseCase payouts;
+    public WalletController(WalletUseCase wallets, PayoutUseCase payouts) {
+        this.wallets = wallets;
+        this.payouts = payouts;
+    }
+
+    @PostMapping("/api/v1/admin/wallet-withdrawals/{id}/sepay")
+    @Operation(summary="Approve or reconcile a two-sided SePay sandbox withdrawal")
+    public ResponseEntity<ApiSuccessResponse<WalletApiDtos.Withdrawal>> payout(@PathVariable UUID id, Authentication auth,
+                                                                             HttpServletRequest request) {
+        return ok(WalletApiDtos.Withdrawal.from(payouts.submit(id,CurrentUser.userId(auth))),request);
+    }
+
+    @PostMapping(value="/api/v1/payouts/sepay/callback", consumes="application/json")
+    public ResponseEntity<java.util.Map<String, Boolean>> payoutCallback(@RequestBody byte[] payload,
+            @RequestHeader(value="X-SePay-Timestamp",required=false) String timestamp,
+            @RequestHeader(value="X-SePay-Signature",required=false) String signature) {
+        boolean accepted = payouts.callback(payload,timestamp,signature);
+        return ResponseEntity.status(accepted ? 200 : 401).body(java.util.Map.of("success",accepted));
+    }
 
     @GetMapping("/api/v1/admin/wallets")
     @Operation(summary="List wallet balances")
@@ -125,7 +145,7 @@ public class WalletController {
     @PostMapping("/api/v1/delivery/wallet/main/transfer-to-advance")
     public ResponseEntity<ApiSuccessResponse<Void>> transferMain(@Valid @RequestBody WalletApiDtos.Transfer body,Authentication auth,HttpServletRequest request) { wallets.transferMainToAdvance(CurrentUser.userId(auth),body.amount()); return ok(null,request); }
     @PostMapping("/api/v1/delivery/wallet/advance/top-ups")
-    @Operation(summary="Start a VNPay top-up into the driver's advance wallet")
+    @Operation(summary="Start an online top-up into the driver's advance wallet")
     public ResponseEntity<ApiSuccessResponse<WalletTopUpView>> topUpAdvance(@Valid @RequestBody WalletApiDtos.TopUp body,Authentication auth,HttpServletRequest request) {
         return createdTopUp(wallets.createAdvanceTopUp(CurrentUser.userId(auth),body.amount(),clientIp(request)),request);
     }

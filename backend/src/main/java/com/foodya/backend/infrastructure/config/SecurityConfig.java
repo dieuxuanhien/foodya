@@ -53,6 +53,8 @@ public class SecurityConfig {
             )
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/payments/sepay/callback",
+                                "/api/v1/payments/sepay/ipn", "/api/v1/payouts/sepay/callback").permitAll()
                         .requestMatchers(
                         "/api/v1/auth/register",
                         "/api/v1/auth/login",
@@ -67,9 +69,9 @@ public class SecurityConfig {
                                 "/api/v1/ws",
                                 "/api/v1/ws/**",
                                 "/api/v1/restaurants/**",
-                                "/api/v1/system/integrations/**",
-                                "/api/v1/payments/vnpay/**"
+                                "/api/v1/system/integrations/**"
                         ).permitAll()
+                    .requestMatchers(HttpMethod.GET, "/api/v1/payments/sepay/checkout/*", "/api/v1/payments/sepay/return/*").permitAll()
                     .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
                     .requestMatchers("/api/v1/merchant/wallet", "/api/v1/merchant/wallet/**").hasRole("MERCHANT")
                     .requestMatchers("/api/v1/delivery/wallet", "/api/v1/delivery/wallet/**").hasRole("DELIVERY")

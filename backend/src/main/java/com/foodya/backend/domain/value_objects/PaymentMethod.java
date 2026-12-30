@@ -1,23 +1,15 @@
 package com.foodya.backend.domain.value_objects;
 
 public enum PaymentMethod {
-    COD,
-    VNPAY,
-
-    /**
-     * VNPAY flow entry points. All are persisted as {@code VNPAY}; the specific channel is what the
-     * user selects in the gateway UI ("Thẻ ATM", "QR Pay", ...), which VNPAY exposes on its own page.
-     */
-    VNPAY_QR,
-    VNPAY_ATM,
-    VNPAY_CARD;
+    COD, SEPAY, SEPAY_QR, SEPAY_CARD, SEPAY_NAPAS, SEPAY_BANK_TRANSFER,
+    /** Retained for historical wallet refunds only. */
+    LEGACY_ONLINE;
 
     public boolean isOnlineGateway() {
-        return this != COD;
+        return this != COD && this != LEGACY_ONLINE;
     }
 
-    /** Normalises channel-specific methods down to the persisted gateway method. */
     public PaymentMethod toPersistedMethod() {
-        return this == COD ? COD : VNPAY;
+        return isOnlineGateway() ? SEPAY : this;
     }
 }

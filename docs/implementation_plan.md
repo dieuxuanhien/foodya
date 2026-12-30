@@ -45,7 +45,7 @@ The current v1 data model is **well-structured** for a clean architecture monoli
 | `driver_shifts` table                                | Driver online/offline lifecycle tracking with shift history       | HIGH     |
 | `driver_h3_cells` or `h3_index` on driver location | H3-indexed driver position for fast spatial lookup                | HIGH     |
 | `order_batches` table                                | Multi-order batching for single driver                            | HIGH     |
-| `payment_transactions` table                         | VNPAY transaction lifecycle (initiate → callback → settle)      | HIGH     |
+| `payment_transactions` table                         | SePay transaction lifecycle (initiate → callback → settle)      | HIGH     |
 | `weather_cache` table (or Redis key)                 | H3 res8-keyed weather data cache                                  | MEDIUM   |
 | `delivery_routes` table                              | Stored route polyline for driver navigation and customer tracking | MEDIUM   |
 | `location_name_mappings` table                       | Old → new Vietnamese administrative name migration               | MEDIUM   |
@@ -170,7 +170,7 @@ gantt
     Phase 7: Enhanced Live Tracking           :p7, 9, 12
   
     section Payment
-    Phase 8: VNPAY Integration                :p8, 6, 10
+    Phase 8: SePay Integration                :p8, 6, 10
   
     section Dynamic Pricing
     Phase 9: Weather Service + Redis Cache    :p9, 6, 9
@@ -1013,185 +1013,11 @@ Update OrderTrackingPointResponse DTO to include snapped coordinates and ETA fie
 
 ---
 
-## Phase 8: VNPAY Payment Gateway
+## Phase 8: SePay Payment Gateway
 
-> [!NOTE]
-> **Implementation status (Phase 8 — backend done).** Implemented on `v2-backend`:
-> - **Schema** `V34__payment_transactions.sql` (V23 slot was taken): `payment_transactions` table with the
->   PENDING→PROCESSING→COMPLETED/FAILED→REFUNDED lifecycle, plus widening of **both**
->   `orders_payment_method_ck` **and** `order_payments_method_ck` to accept `VNPAY`. The second constraint is
->   easy to miss — the plan only mentions the orders table, but `order_payments` has its own COD-only check
->   and every VNPAY settlement writes there.
-> - `PaymentGatewayPort` + `VNPayPaymentAdapter` (HMAC-SHA512 over alphabetically sorted, US-ASCII
->   URL-encoded params; constant-time hash comparison), `VNPaySignature` helper, `VNPayProperties`
->   (`foodya.vnpay.*`, env-overridable).
-> - `PaymentTransaction` domain entity (idempotent `complete()` — gateways replay IPNs), `PaymentTransactionPort`
->   + persistence adapter, `PaymentUseCase` + `PaymentService`.
-> - REST: `POST /api/v1/customer/orders/{orderId}/pay`, `GET …/payment-status`, and the two public
->   `GET /api/v1/payments/vnpay/{callback,return}` endpoints (whitelisted in `SecurityConfig`). The IPN replies
->   with VNPAY's contract (`{"RspCode":"00","Message":"Confirm Success"}`), returning `97` for a bad signature
->   and `01` for an unknown order.
->
-> **Design revisions**:
-> - **Channel selection moved to the pay call.** The plan put `COD | VNPAY_QR | VNPAY_ATM | VNPAY_CARD` on
->   order creation. Instead the order is always created as COD/UNPAID (unchanged checkout contract) and the
->   customer picks the channel at `POST /pay`; all VNPAY channels persist as `VNPAY` because the concrete
->   channel is chosen on VNPAY's own page. This avoids a second code path through checkout and keeps
->   idempotent order creation untouched.
-> - **`markOnlinePaid()` added to `Order`** — the existing `markCodPaid()` correctly refuses non-COD orders,
->   so a gateway settlement needed its own guarded transition.
-> - **`queryTransaction` is a stub.** VNPAY QueryDR requires extra merchant configuration and signed
->   requests; the signature-verified IPN is the source of truth. Local `payment_transactions.status` answers
->   the status endpoint.
-> - **Mobile WebView flow (8.4) not implemented** — Flutter is a separate track (Phase 13–14).
->
-> Verified with `mvn test` (138 tests green): `VNPaySignatureTests` (4), `PaymentServiceTest` (6, incl.
-> idempotent replay and bad-signature rejection), and `PaymentIntegrationTests` (4, initiate → signed IPN →
-> PAID, replay, tampered signature, COD rejection).
+Orders use SePay Sandbox hosted checkout with authenticated IPN. An independent bank webhook handles direct QR payments and driver advance top-ups. Wallet withdrawals support manual receipts, administrator-approved sandbox transfers and scheduled reconciliation.
 
-> **WHY VNPAY**:
->
-> 1. VNPAY is the most widely adopted payment gateway in Vietnam (60%+ market share for online payments)
-> 2. Supports VNPay QR, bank cards (ATM/Visa/Master), e-wallets
-> 3. Well-documented API with sandbox environment
-> 4. Required for moving beyond COD
->
-> **Design pattern: Payment Strategy + State Machine**:
->
-> - Strategy pattern: `PaymentGatewayPort` interface with `VNPayAdapter` implementation (can add MoMo, ZaloPay later)
-> - State machine: `PENDING → PROCESSING → COMPLETED / FAILED → REFUNDED`
-> - Idempotency: Use order's existing idempotency key as VNPAY `vnp_TxnRef`
-
-### 7.1 Payment Transaction Model
-
-```
-Agent Prompt 7.1:
-"Create Flyway migration V23__create_payment_transactions_table.sql:
-
-CREATE TABLE payment_transactions (
-    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    order_id            UUID NOT NULL REFERENCES orders(id),
-    payment_method      VARCHAR(30) NOT NULL,       -- VNPAY_QR, VNPAY_ATM, VNPAY_CARD, COD
-    gateway             VARCHAR(20) NOT NULL,        -- VNPAY, COD, MOMO (future)
-    gateway_txn_ref     VARCHAR(100) UNIQUE,         -- vnp_TxnRef
-    gateway_txn_no      VARCHAR(100),                -- vnp_TransactionNo (from VNPAY response)
-    amount              BIGINT NOT NULL,             -- amount in VND (smallest unit)
-    currency            VARCHAR(3) NOT NULL DEFAULT 'VND',
-    status              VARCHAR(20) NOT NULL DEFAULT 'PENDING',
-    gateway_response    JSONB,                       -- raw gateway response for audit
-    return_url          TEXT,
-    payment_url         TEXT,                        -- URL to redirect customer to
-    ip_address          VARCHAR(45),
-    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
-    completed_at        TIMESTAMPTZ
-);
-
-CREATE INDEX idx_payment_txn_order ON payment_transactions (order_id);
-CREATE INDEX idx_payment_txn_ref ON payment_transactions (gateway_txn_ref);
-ALTER TABLE payment_transactions ADD CONSTRAINT chk_payment_status 
-    CHECK (status IN ('PENDING','PROCESSING','COMPLETED','FAILED','REFUNDED','CANCELLED'));"
-```
-
-### 7.2 Payment Gateway Port
-
-```
-Agent Prompt 7.2:
-"Create outbound port PaymentGatewayPort.java in application/ports/out/:
-- PaymentInitResult initiate(PaymentInitRequest request)
-  // Returns: paymentUrl (redirect URL), transactionRef, transactionId
-- PaymentVerifyResult verifyCallback(Map<String, String> params)
-  // Verifies VNPAY callback signature, returns: verified (boolean), transactionRef, responseCode, amount
-- PaymentQueryResult queryTransaction(String transactionRef)
-  // Query VNPAY for transaction status
-
-Create value objects:
-- PaymentInitRequest: orderId, amount, orderInfo, returnUrl, ipAddress, paymentMethod (VNPAY_QR/ATM/CARD)
-- PaymentInitResult: paymentUrl, transactionRef, transactionId
-- PaymentVerifyResult: verified, transactionRef, responseCode, amount, bankCode
-- PaymentQueryResult: status, amount, transactionNo
-
-Create VNPayPaymentAdapter implementing PaymentGatewayPort in infrastructure/adapter/payment/:
-
-VNPAY integration steps:
-1. initiate(): 
-   - Build VNPAY params: vnp_Version=2.1.0, vnp_Command=pay, vnp_TmnCode, vnp_Amount (amount*100),
-     vnp_CurrCode=VND, vnp_TxnRef (unique), vnp_OrderInfo, vnp_Locale=vn, vnp_ReturnUrl, vnp_IpAddr,
-     vnp_CreateDate (yyyyMMddHHmmss), vnp_OrderType=food_delivery
-   - Sort params alphabetically, build query string
-   - Generate HMAC-SHA512 signature using vnp_HashSecret
-   - Append vnp_SecureHash to query string
-   - Build payment URL: https://sandbox.vnpayment.vn/paymentv2/vpcpay.html?{queryString}
-
-2. verifyCallback():
-   - Extract vnp_SecureHash from params
-   - Remove vnp_SecureHash and vnp_SecureHashType from params
-   - Sort remaining params, build hash data string
-   - Compute HMAC-SHA512 with HashSecret
-   - Compare computed hash with received hash
-   - Check vnp_ResponseCode == '00' for success
-
-Add config properties: foodya.vnpay.tmn-code, foodya.vnpay.hash-secret, foodya.vnpay.url
-Wire in AppConfig."
-```
-
-### 7.3 Payment Use Case
-
-```
-Agent Prompt 7.3:
-"Create inbound port PaymentUseCase.java in application/ports/in/:
-- PaymentInitResult initiatePayment(UUID orderId, String paymentMethod, String ipAddress, String returnUrl)
-- PaymentResult handleCallback(Map<String, String> callbackParams)
-- PaymentStatus getPaymentStatus(UUID orderId)
-
-Create PaymentService implementing PaymentUseCase in application/usecases/:
-1. initiatePayment():
-   a. Load order, verify it's in PENDING payment status
-   b. Create PaymentTransaction record (status=PENDING)
-   c. Call PaymentGatewayPort.initiate()
-   d. Update PaymentTransaction with paymentUrl and txnRef
-   e. Return payment URL to redirect customer
-
-2. handleCallback():
-   a. Call PaymentGatewayPort.verifyCallback()
-   b. If verified and responseCode==00:
-      - Update PaymentTransaction status → COMPLETED
-      - Update order payment_status → PAID (via existing order_payments mirror logic)
-      - Trigger order flow (if needed)
-   c. If failed:
-      - Update PaymentTransaction status → FAILED
-      - Update order payment_status → FAILED
-
-Create REST endpoints:
-- POST /api/v1/customer/orders/{orderId}/pay → initiate payment, return {paymentUrl}
-- GET /api/v1/payments/vnpay/callback → handle VNPAY IPN callback (public, verified by signature)
-- GET /api/v1/payments/vnpay/return → handle customer return from VNPAY (redirect to app)
-- GET /api/v1/customer/orders/{orderId}/payment-status → query payment status
-
-Add VNPAY callback URLs to SecurityConfig public whitelist.
-Write integration test for the full payment flow (mock VNPAY response)."
-```
-
-### 7.4 Mobile Payment Flow
-
-```
-Agent Prompt 7.4:
-"In the Flutter mobile app, update the checkout flow:
-1. After order creation, if payment method is not COD:
-   a. Call POST /customer/orders/{orderId}/pay
-   b. Receive paymentUrl in response
-   c. Open paymentUrl in a WebView (use webview_flutter package)
-   d. Handle the return URL — detect when VNPAY redirects back to app
-   e. On return, query payment status and show result
-2. Add payment method selection on checkout screen (COD, VNPAY QR, VNPAY ATM, VNPAY Card)
-3. Add a PaymentWebViewPage that:
-   - Loads the VNPAY payment URL
-   - Listens for navigation to return URL
-   - Closes WebView and shows success/failure
-   
-Add webview_flutter to pubspec.yaml dependencies.
-Create features/payment/ directory with bloc, pages, and data layer."
-```
+See [SePay setup, API contracts and test scenarios](../backend/docs/SEPAY_SANDBOX.md). Preserve historical Flyway migrations and use the forward migration for archived payments.
 
 ---
 
@@ -2044,7 +1870,7 @@ driver_delivery_page.dart:
 Add polyline decoding utility (decode Google encoded polyline to List<LatLng>)."
 ```
 
-### 13.3 Driver Payment Screen (VNPAY Earnings)
+### 13.3 Driver Payment Screen (SePay Earnings)
 
 ```
 Agent Prompt 13.3:
@@ -2108,14 +1934,14 @@ Handle reconnection logic (exponential backoff on disconnect)."
 
 ```
 Agent Prompt 14.2:
-"Update the customer checkout flow to support VNPAY:
+"Update the customer checkout flow to support SePay:
 
 In features/cart/ or features/order/ checkout screen:
 1. Add payment method selector:
    - COD (cash icon)
-   - VNPAY QR (QR code icon) 
-   - VNPAY ATM (bank card icon)
-   - VNPAY International Card (Visa/Master icon)
+   - SePay QR (QR code icon)
+   - SePay NAPAS VietQR
+   - SePay International Card (Visa/Master icon)
    Each with description text
 
 2. Show dynamic fee breakdown on checkout:
@@ -2237,7 +2063,7 @@ graph TD
     P4 --> P5["Phase 5: Order Batching (VRPPD-TW)"]
     P1 --> P6[Phase 6: Route Calc Goong Trip v2]
     P6 --> P7[Phase 7: Enhanced Tracking]
-    P1 --> P8[Phase 8: VNPAY Payment]
+    P1 --> P8[Phase 8: SePay Payment]
     P1 --> P9[Phase 9: Weather + Redis]
     P9 --> P10[Phase 10: Dynamic Pricing]
     P6 --> P10
@@ -2283,7 +2109,7 @@ After Phase 0 + Phase 1 (foundation), these tracks can run in parallel:
 | Risk                                           | Impact    | Mitigation                                                                |
 | ---------------------------------------------- | --------- | ------------------------------------------------------------------------- |
 | H3 Java library compatibility with GraalVM/ARM | 🟡 MEDIUM | Test on target platform early in Phase 3                                  |
-| VNPAY sandbox availability/documentation       | 🟡 MEDIUM | Get sandbox credentials early, test in Phase 8                            |
+| SePay sandbox availability/documentation       | 🟡 MEDIUM | Get sandbox credentials early, test in Phase 8                            |
 | Redis operational complexity                   | 🟢 LOW    | Redis is battle-tested, use managed service in prod                       |
 | pgvector performance at scale                  | 🟡 MEDIUM | No ANN index below ~10k chunks (exact scan is faster); add HNSW with `ef_search` tuning and iterative scan above that — never by raising `probes` to 100 |
 | LLM cites a non-existent item or stale price   | 🔴 HIGH   | Model emits IDs only; server validates against the candidate set and renders names/prices from the DB (11.4) |
@@ -2296,4 +2122,4 @@ After Phase 0 + Phase 1 (foundation), these tracks can run in parallel:
 ---
 
 > [!IMPORTANT]
-> **Before starting implementation**: Ensure you have VNPAY sandbox credentials, Goong Maps API v2 access, and a Redis instance available (Docker Compose is sufficient for dev). Run the existing test suite (`mvn test`) to establish a green baseline before any changes.
+> **Before starting implementation**: Ensure you have SePay sandbox credentials, Goong Maps API v2 access, and a Redis instance available (Docker Compose is sufficient for dev). Run the existing test suite (`mvn test`) to establish a green baseline before any changes.

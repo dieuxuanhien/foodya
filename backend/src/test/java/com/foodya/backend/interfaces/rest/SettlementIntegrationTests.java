@@ -131,8 +131,8 @@ class SettlementIntegrationTests {
         UserAccount customer = seedUser("customer", UserRole.CUSTOMER);
         UserAccount driver = seedUser("driver", UserRole.DELIVERY);
         Order order = seedOrder(customer, seedRestaurant(merchant), driver, OrderStatus.PREPARING,
-                PaymentMethod.VNPAY, PaymentStatus.PAID, "100000", "15000", "15000");
-        PaymentTransaction txn = PaymentTransaction.create(order.getId(), PaymentMethod.VNPAY, PaymentGateway.VNPAY,
+                PaymentMethod.SEPAY, PaymentStatus.PAID, "100000", "15000", "15000");
+        PaymentTransaction txn = PaymentTransaction.create(order.getId(), PaymentMethod.SEPAY, PaymentGateway.SEPAY,
                 "ORDER" + System.nanoTime(), 115000L, "https://example.test", "127.0.0.1");
         txn.markProcessing("https://example.test");
         txn.complete("BANK" + System.nanoTime(), "ok");

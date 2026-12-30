@@ -1,7 +1,9 @@
 import { useState } from 'react';
+import { isAxiosError } from 'axios';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   beginWithdrawalTransfer,
+  submitSePayPayout,
   getWalletAccounts,
   getWalletTransactions,
   getWithdrawals,
@@ -25,7 +27,7 @@ export default function WalletsPage() {
     <div className="page-content">
       <PageHeader
         title="Wallet Operations"
-        subtitle="Review balances and record bank transfers made outside Foodya"
+        subtitle="Review balances, SePay sandbox payouts and bank receipts"
         actions={
           <button
             className="btn btn-ghost"
@@ -67,7 +69,7 @@ function Withdrawals() {
   const query = useQuery({
     queryKey: ['admin-wallets', 'requests'],
     queryFn: () => getWithdrawals(),
-    refetchInterval: 30000,
+    refetchInterval: 5000,
   });
   const all = query.data?.data.data ?? [];
   const queue = all.filter(active);
@@ -174,7 +176,8 @@ function WithdrawalDialog({ row, close }: { row: WithdrawalRequest; close: () =>
   const [text, setText] = useState('');
   const [checked, setChecked] = useState(false);
   const mutation = useMutation({
-    mutationFn: (op: 'begin' | 'pay' | 'reject') => {
+    mutationFn: (op: 'begin' | 'pay' | 'reject' | 'sepay') => {
+      if (op === 'sepay') return submitSePayPayout(row.requestId);
       if (op === 'begin') return beginWithdrawalTransfer(row.requestId);
       if (op === 'reject') return rejectWithdrawal(row.requestId, text.trim(), checked);
       return payWithdrawal(row.requestId, bankId.trim(), {
@@ -207,6 +210,8 @@ function WithdrawalDialog({ row, close }: { row: WithdrawalRequest; close: () =>
   const busy = mutation.isPending;
   const processing = row.status === 'PROCESSING';
   const paying = action === 'pay';
+  const sandbox = row.bankCode === 'TPB' && row.ownerRole !== 'CUSTOMER' &&
+    (row.status === 'PENDING' || (processing && row.sePayPayout));
   return (
     <div className="modal-backdrop">
       <div className="modal" role="dialog" aria-modal="true" aria-label="Withdrawal details">
@@ -278,10 +283,23 @@ function WithdrawalDialog({ row, close }: { row: WithdrawalRequest; close: () =>
             </>
           )}
         </dl>
-        {row.status === 'PENDING' && (
+        {mutation.isError && (
+          <p role="alert" className="form-error">
+            {(isAxiosError(mutation.error) && mutation.error.response?.data?.message) ||
+              'Unable to confirm the transfer. Check its status before retrying.'}
+          </p>
+        )}
+        {sandbox && (
+          <p role="status">
+            {busy ? 'Checking both SePay transactions…' : processing
+              ? 'Sandbox payout reserved. Reconcile the two movements before continuing.'
+              : 'SePay Sandbox simulates a debit and credit. No real money moves.'}
+          </p>
+        )}
+        {row.status === 'PENDING' && !sandbox && (
           <p>Start processing before making a bank transfer. This locks the request against cancellation.</p>
         )}
-        {processing && (
+        {processing && !row.sePayPayout && (
           <p>
             Check the bank record and coordinate with the admin who started this transfer. Only send money once.
           </p>
@@ -371,17 +389,22 @@ function WithdrawalDialog({ row, close }: { row: WithdrawalRequest; close: () =>
             <button className="btn btn-ghost" disabled={busy} onClick={close}>
               Close
             </button>
-            {active(row) && (
+            {sandbox && (
+              <button className="btn btn-primary" disabled={busy} onClick={() => mutation.mutate('sepay')}>
+                {processing ? 'Reconcile SePay' : 'Approve · SePay Sandbox'}
+              </button>
+            )}
+            {active(row) && !row.sePayPayout && (
               <button className="btn btn-danger" disabled={busy} onClick={() => setAction('reject')}>
                 Reject
               </button>
             )}
             {row.status === 'PENDING' && (
               <button className="btn btn-primary" disabled={busy} onClick={() => mutation.mutate('begin')}>
-                Start processing
+                {sandbox ? 'Manual transfer' : 'Start processing'}
               </button>
             )}
-            {processing && (
+            {processing && !row.sePayPayout && (
               <button className="btn btn-primary" disabled={busy} onClick={() => setAction('pay')}>
                 Already transferred
               </button>

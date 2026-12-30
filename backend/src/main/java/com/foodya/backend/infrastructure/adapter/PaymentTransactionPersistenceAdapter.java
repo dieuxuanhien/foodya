@@ -47,6 +47,11 @@ public class PaymentTransactionPersistenceAdapter implements PaymentTransactionP
     }
 
     @Override
+    public Optional<UUID> findSePayOrderId(String code) {
+        return repository.findSePayOrderId(code);
+    }
+
+    @Override
     public Optional<PaymentTransaction> findByGatewayTxnRef(String gatewayTxnRef) {
         return repository.findByGatewayTxnRef(gatewayTxnRef).map(mapper::toDomain);
     }

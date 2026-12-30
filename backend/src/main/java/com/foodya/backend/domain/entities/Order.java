@@ -392,7 +392,7 @@ public class Order {
         paymentStatus = PaymentStatus.FAILED;
     }
 
-    /** Marks a VNPAY (online gateway) order as paid. Unlike {@link #markCodPaid()} this is allowed for non-COD orders. */
+    /** Marks an online order as paid. Unlike {@link #markCodPaid()} this is allowed for non-COD orders. */
     public void markOnlinePaid() {
         if (paymentMethod == PaymentMethod.COD) {
             throw invalidPaymentTransition("mark online paid");

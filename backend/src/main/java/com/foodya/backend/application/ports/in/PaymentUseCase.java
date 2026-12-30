@@ -1,12 +1,14 @@
 package com.foodya.backend.application.ports.in;
 
+
+import com.foodya.backend.application.dto.PaymentGatewayDtos.SePayTransfer;
 import java.math.BigDecimal;
-import java.util.Map;
+
 import java.util.UUID;
 
 public interface PaymentUseCase {
 
-    /** Callback status that tells the controller to answer the gateway with IPN code 04. */
+    /** The amount in the IPN did not match the order. */
     String AMOUNT_MISMATCH = "AMOUNT_MISMATCH";
 
     record PaymentInitiation(UUID orderId, String paymentUrl, String transactionRef, BigDecimal amount) {}
@@ -19,12 +21,22 @@ public interface PaymentUseCase {
 
     record PaymentRefundView(boolean refunded, String status, String message) {}
 
-    /** Creates a transaction and returns the gateway redirect URL. */
+    /** Creates a transaction and returns the QR image URL or gateway redirect URL. */
     PaymentInitiation initiatePayment(UUID orderId, UUID customerUserId, String paymentMethod,
                                       String ipAddress, String returnUrl);
 
     /** Handles the gateway IPN callback (signature-verified, idempotent). */
-    PaymentCallbackResult handleCallback(Map<String, String> params);
+    PaymentCallbackResult handleCallback(byte[] payload, String secret);
+
+    record Checkout(String status, String url, long amount) {}
+    Checkout checkout(String reference);
+
+    enum TransferResult { UNAUTHORIZED, UNMATCHED, ACCEPTED }
+
+    TransferResult handleSePay(byte[] body, String timestamp, String signature);
+
+    /** Only for a trusted, server-side SePay transaction reader. Never bind a client request to this. */
+    TransferResult reconcileSePay(SePayTransfer transfer);
 
     PaymentStatusView getPaymentStatus(UUID orderId, UUID customerUserId);
 

@@ -73,14 +73,21 @@ foodya:
     catalog:
       # Quiet period after the last menu item write before the coalesced rebuild fires.
       rebuild-debounce-millis: ${FOODYA_AI_CATALOG_REBUILD_DEBOUNCE_MILLIS:60000}
-  vnpay:
-    tmn-code: ${FOODYA_VNPAY_TMN_CODE:}
-    hash-secret: ${FOODYA_VNPAY_HASH_SECRET:}
-    url: ${FOODYA_VNPAY_URL:https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}
-    return-url: ${FOODYA_VNPAY_RETURN_URL:http://localhost:8080/api/v1/payments/vnpay/return}
-    api-url: ${FOODYA_VNPAY_API_URL:https://sandbox.vnpayment.vn/merchant_webapi/api/transaction}
-    # Legacy gateway adapter only. Order refunds are always credited to Foodya customer wallets.
-    refund-mode: ${FOODYA_VNPAY_REFUND_MODE:LOG_ONLY}
+  sepay:
+    sandbox-enabled: ${FOODYA_SEPAY_SANDBOX_ENABLED:false}
+    account: ${FOODYA_SEPAY_ACCOUNT:}
+    webhook-secret: ${FOODYA_SEPAY_WEBHOOK_SECRET:}
+    merchant-id: ${FOODYA_SEPAY_MERCHANT_ID:}
+    secret-key: ${FOODYA_SEPAY_SECRET_KEY:}
+    ipn-secret: ${FOODYA_SEPAY_IPN_SECRET:}
+    payout-secret: ${FOODYA_SEPAY_PAYOUT_SECRET:}
+    platform: ${FOODYA_SEPAY_TPB_PLATFORM:}
+  payout:
+    mode: ${FOODYA_PAYOUT_MODE:MANUAL}
+    auto-limit: ${FOODYA_PAYOUT_AUTO_LIMIT:500000}
+    interval-ms: ${FOODYA_PAYOUT_INTERVAL_MS:15000}
+    max-retries: ${FOODYA_PAYOUT_MAX_RETRIES:3}
+    actor: ${FOODYA_PAYOUT_ACTOR:}
   batching:
     # Fixed tick for the batch scheduler. The effective assignment cadence is
     # governed by the runtime system parameter `batching.cooldown_seconds`.

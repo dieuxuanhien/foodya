@@ -65,7 +65,7 @@ class OrderClosureServiceTest {
                 .customerUserId(UUID.randomUUID())
                 .restaurantId(UUID.randomUUID())
                 .status(status)
-                .paymentMethod(PaymentMethod.VNPAY)
+                .paymentMethod(PaymentMethod.SEPAY)
                 .paymentStatus(paymentStatus)
                 .placedAt(OffsetDateTime.now().minusHours(1))
                 .build();

@@ -5,8 +5,8 @@ import jakarta.validation.constraints.Pattern;
 
 public record InitiatePaymentApiRequest(
         @NotBlank
-        @Pattern(regexp = "COD|VNPAY|VNPAY_QR|VNPAY_ATM|VNPAY_CARD", flags = Pattern.Flag.CASE_INSENSITIVE,
-                message = "must be one of COD, VNPAY, VNPAY_QR, VNPAY_ATM, VNPAY_CARD")
+        @Pattern(regexp = "COD|SEPAY|SEPAY_QR|SEPAY_CARD|SEPAY_NAPAS|SEPAY_BANK_TRANSFER", flags = Pattern.Flag.CASE_INSENSITIVE,
+                message = "unsupported SePay method")
         String paymentMethod,
         String returnUrl
 ) {}

@@ -57,7 +57,7 @@ Khi khởi động backend từ thư mục `backend/`, Spring Boot đọc `.env`
 | `delivery_user` | Ứng | 50.000 đ |
 
 - **Rút tiền** — Dùng `api_admin` mở Wallet Operations. Có ba yêu cầu chờ xử lý của merchant, tài xế và khách hàng, một yêu cầu đang xử lý, ba biên nhận đã trả, một yêu cầu bị từ chối và một yêu cầu đã hủy. Các khoản chờ đã được trừ khỏi số dư khả dụng. Khi ghi nhận đã chuyển, nhập mã giao dịch mô phỏng mới để tránh trùng.
-- **VNPay** — Đơn `DEMO49-ONLINE` đã giao và thanh toán 104.000 đ, có thể thử hoàn tiền trên trang Orders. Đơn `DEMO49-REFUND` giao thất bại sau khi lấy hàng và đã hoàn 60.000 đ vào ví khách.
+- **SePay** — Đơn `DEMO49-ONLINE` đã giao và thanh toán 104.000 đ, có thể thử hoàn tiền trên trang Orders. Đơn `DEMO49-REFUND` giao thất bại sau khi lấy hàng và đã hoàn 60.000 đ vào ví khách.
 - **COD** — Đơn `DEMO49-COD` thu 104.000 đ, tài xế đã ứng 89.000 đ và giữ 15.000 đ tiền giao hàng. Đơn `DEMO49-COD-FAILED` đã trả lại 45.000 đ vào ví ứng, merchant vẫn giữ 38.250 đ.
 - **Thử lấy đơn** — `api_delivery` đủ ứng 89.000 đ cho `API-SMOKE-ASSIGNED-001`. `delivery_user` thiếu 136.000 đ để ứng 186.000 đ cho `ORD20260331002`. V49 chỉ gán tài xế nếu hai đơn mẫu này vẫn là COD chưa thu tiền, còn ở trạng thái `ASSIGNED`, chưa có tài xế và chưa thuộc chuyến ghép.
 
@@ -111,3 +111,5 @@ Chuyến chỉ được tạo nếu đơn `DEMO49-COD` gốc còn phù hợp và
 - Tokens are JWT and expire based on `foodya.security.access-token-minutes`.
 - Refresh flow is available at `POST /api/v1/auth/refresh` using `data.refreshToken`.
 - For stable manual API route coverage, prefer the V12 `api_*` accounts.
+
+Xem [hướng dẫn SePay Sandbox](SEPAY_SANDBOX.md) để duyệt rút tiền TPBank thử nghiệm trên trang Wallet Operations.

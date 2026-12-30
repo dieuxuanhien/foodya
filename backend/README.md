@@ -19,6 +19,11 @@ Spring Boot backend scaffold for Foodya with integration-ready configuration for
 2. Keep secrets in local `.env` or `config/api-keys.json`.
 3. Do not commit secrets. `.env` and local secret files are git-ignored.
 
+## SePay Sandbox
+
+Run `scripts/sepay-demo.sh` from this directory and open [the local demo](http://127.0.0.1:8080/sepay-demo).
+See [SePay Sandbox setup and API contract](docs/SEPAY_SANDBOX.md) for the isolated H2 seed, webhook, payment checks and limits.
+
 ## Run
 
 ### Local Docker stack

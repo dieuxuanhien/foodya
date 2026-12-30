@@ -14,7 +14,7 @@
 3. [Driver App Flow](#3-driver-app-flow)
 4. [Maps Integration (GoongMap)](#4-maps-integration-goongmap)
 5. [Real-Time Tracking (STOMP WebSocket)](#5-real-time-tracking-stomp-websocket)
-6. [Payment Integration (VNPAY)](#6-payment-integration-vnpay)
+6. [Payment Integration (SePay)](#6-payment-integration-sepay)
 7. [Push Notifications (FCM)](#7-push-notifications-fcm)
 8. [Error Handling](#8-error-handling)
 
@@ -133,80 +133,22 @@ Response shows:
 - `subtotal`, `deliveryFee`, `taxAmount`, `commissionAmount`, `total`
 - `feeBreakdown`: JSON string explaining delivery fee calculation (base + distance + weather + surge)
 
-**Place order:** `POST /customer/orders`
+**Place order** using `POST /customer/orders` with an `Idempotency-Key` header and an active cart.
+
 ```json
 {
   "deliveryAddress": "123 Nguyen Hue, District 1, HCMC",
-  "deliveryLat": 10.762622,
-  "deliveryLng": 106.660172,
-  "deliveryPhone": "+84912345678",
-  "paymentMethod": "VNPAY_QR",
-  "specialInstructions": "Ring the bell twice"
+  "deliveryLatitude": 10.762622,
+  "deliveryLongitude": 106.660172,
+  "customerNote": "Ring the bell twice"
 }
 ```
 
-Response:
-```json
-{
-  "data": {
-    "order": {
-      "id": "uuid",
-      "orderCode": "FOOD-20261104-ABCD",
-      "status": "PENDING",
-      "paymentStatus": "UNPAID",
-      "totalAmount": 150000,
-      ...
-    }
-  }
-}
-```
-
-Order moves from `PENDING` → `ACCEPTED` → `ASSIGNED` → `PREPARING` → `DELIVERING` → `SUCCESS`.
+Read `data.orderId` from the response.
 
 ### 2.4 Payment
 
-If `paymentMethod` is `VNPAY_QR`:
-
-**Initiate payment:** `POST /customer/orders/{orderId}/pay`
-```json
-{
-  "paymentMethod": "VNPAY_QR"
-}
-```
-
-Response:
-```json
-{
-  "data": {
-    "paymentUrl": "https://sandbox.vnpayment.vn/paymentv2/vpcpay.html?...",
-    "transactionRef": "FOOD-20261104-ABCD-a1b2c3d4",
-    "amount": 150000
-  }
-}
-```
-
-**Flutter WebView flow:**
-1. Open `paymentUrl` in a WebView
-2. User scans QR or enters card details on VNPAY page
-3. VNPAY redirects to `returnUrl` (configured in backend `.env` as `FOODYA_VNPAY_RETURN_URL`)
-4. The return URL is handled by the backend's `GET /payments/vnpay/return`, which renders an HTML page that posts a message to Flutter
-5. Extract the payment result from the URL query params: `vnp_ResponseCode=00` means success
-6. Close the WebView and call **check payment status**
-
-**Check payment status:** `GET /customer/orders/{orderId}/payment-status`
-```json
-{
-  "data": {
-    "orderPaymentStatus": "PAID",
-    "transactionStatus": "COMPLETED",
-    "paymentMethod": "VNPAY_QR"
-  }
-}
-```
-
-When payment succeeds, `order.paymentStatus` becomes `PAID` and the order can proceed.
-
-**For COD:** No payment step needed. Driver collects cash on delivery.
+For COD, the driver collects cash at delivery. For SePay, start checkout after order creation as described in [section 6](#6-payment-integration-sepay).
 
 ### 2.5 Track Order
 
@@ -580,91 +522,14 @@ void dispose() {
 
 ---
 
-## 6. Payment Integration (VNPAY)
+## 6. Payment Integration (SePay)
 
-**VNPAY Sandbox:** https://sandbox.vnpayment.vn/  
-**Test card:** NCB `9704198526191432198`, name `NGUYEN VAN A`, issued `07/15`, OTP `123456`
+1. Send `POST /customer/orders/{orderId}/pay` with the customer bearer token and `{"paymentMethod":"SEPAY"}`.
+2. Open `data.paymentUrl` in a browser. SePay handles card entry and QR selection. Keep the order ID and `data.transactionRef` in app state.
+3. On resume, read `GET /customer/orders/{orderId}/payment-status`. Confirm the reference matches and check `orderPaymentStatus=PAID`, `transactionStatus=COMPLETED`, and `paymentMethod=SEPAY`. A browser redirect alone never confirms a payment.
+4. While the order remains pending, poll at a bounded interval and stop on completion, expiry or leaving the screen. Reload the order before retrying.
 
-### 6.1 Payment Flow
-
-1. User places order with `paymentMethod: "VNPAY_QR"`
-2. Call `POST /customer/orders/{orderId}/pay` to get the payment URL
-3. Open the URL in a WebView
-4. User completes payment on VNPAY page
-5. VNPAY redirects to the backend's return URL
-6. The backend's return page posts a message back to Flutter via `postMessage`
-7. Flutter extracts the result and closes the WebView
-8. Call `GET /customer/orders/{orderId}/payment-status` to confirm
-
-### 6.2 Flutter WebView Code
-
-```dart
-import 'package:webview_flutter/webview_flutter.dart';
-
-class VNPayPaymentScreen extends StatefulWidget {
-  final String paymentUrl;
-  final String orderId;
-
-  const VNPayPaymentScreen({required this.paymentUrl, required this.orderId});
-
-  @override
-  _VNPayPaymentScreenState createState() => _VNPayPaymentScreenState();
-}
-
-class _VNPayPaymentScreenState extends State<VNPayPaymentScreen> {
-  late final WebViewController _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = WebViewController()
-      ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setNavigationDelegate(NavigationDelegate(
-        onPageFinished: (String url) {
-          if (url.contains('/payments/vnpay/return')) {
-            _checkPaymentResult();
-          }
-        },
-      ))
-      ..loadRequest(Uri.parse(widget.paymentUrl));
-  }
-
-  void _checkPaymentResult() async {
-    // Close WebView
-    Navigator.pop(context);
-
-    // Check payment status from backend
-    final response = await http.get(
-      Uri.parse('http://localhost:8080/api/v1/customer/orders/${widget.orderId}/payment-status'),
-      headers: {'Authorization': 'Bearer $accessToken'},
-    );
-
-    final data = jsonDecode(response.body)['data'];
-    if (data['orderPaymentStatus'] == 'PAID') {
-      _showSuccess();
-    } else {
-      _showFailure();
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text('Payment')),
-      body: WebViewWidget(controller: _controller),
-    );
-  }
-}
-```
-
-### 6.3 Handling Return URL
-
-The backend's `GET /payments/vnpay/return` endpoint renders an HTML page that shows the payment result. You can customize this page to post a message to Flutter if using a hybrid approach, or simply check the URL for `vnp_ResponseCode`.
-
-**Success:** `vnp_ResponseCode=00`  
-**Failed:** any other code (e.g., `02` = merchant not found, `12` = card locked)
-
----
+See the [Foodya SePay Sandbox API contract](../backend/docs/SEPAY_SANDBOX.md) for channel selection, the direct QR variant and local testing.
 
 ## 7. Push Notifications (FCM)
 
@@ -777,7 +642,7 @@ FirebaseMessaging.onMessage.listen((RemoteMessage message) {
 **Checkout:**
 - Delivery address with map pin (allow editing)
 - Order summary (items, subtotal, delivery fee breakdown, tax, total)
-- Payment method selector (COD / VNPAY)
+- Payment method selector (COD / SePay)
 - "Place Order" button
 
 **Tracking:**
@@ -788,9 +653,9 @@ FirebaseMessaging.onMessage.listen((RemoteMessage message) {
 - "Call Driver" button
 
 **Payment:**
-- Full-screen WebView for VNPAY
+- SePay hosted checkout in a browser
 - Loading spinner while waiting for redirect
-- Success/failure overlay after return
+- Payment result after backend verification
 
 ### Driver App
 
@@ -831,7 +696,7 @@ FirebaseMessaging.onMessage.listen((RemoteMessage message) {
 - [ ] Add items to cart, update quantity, remove items
 - [ ] Preview order cost (verify delivery fee breakdown)
 - [ ] Place order with COD
-- [ ] Place order with VNPAY, complete payment in sandbox
+- [ ] Place order with SePay, complete payment in sandbox
 - [ ] Track order on map with live driver location
 - [ ] Receive push notifications for status changes
 - [ ] Submit review after delivery
@@ -858,7 +723,7 @@ FirebaseMessaging.onMessage.listen((RemoteMessage message) {
 
 - **Backend Swagger:** http://localhost:8080/swagger-ui/index.html
 - **Goong Maps Flutter:** https://docs.goong.io/flutter-sdk/
-- **VNPAY Integration:** https://sandbox.vnpayment.vn/apis/docs/
+- **SePay Integration:** https://developer.sepay.vn/vi/cong-thanh-toan/sandbox
 - **STOMP Flutter Client:** https://pub.dev/packages/stomp_dart_client
 - **Firebase Messaging Flutter:** https://firebase.flutter.dev/docs/messaging/overview
 

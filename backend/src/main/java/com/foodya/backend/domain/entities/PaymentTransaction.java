@@ -23,7 +23,7 @@ public class PaymentTransaction {
     private String returnUrl;
     private String paymentUrl;
     private String ipAddress;
-    /** Original transaction time (yyyyMMddHHmmss) that VNPAY requires for a refund request. */
+    /** Historical provider transaction time, if available. */
     private String transactionDate;
     /** Gateway number of the refund transaction, set after a successful refund. */
     private String refundTxnNo;

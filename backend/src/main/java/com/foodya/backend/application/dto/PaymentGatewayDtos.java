@@ -18,25 +18,14 @@ public final class PaymentGatewayDtos {
             String paymentMethod
     ) {}
 
-    /** {@code transactionDate} is the gateway-side creation time (yyyyMMddHHmmss) a later refund must echo back. */
+    /** {@code transactionDate} is optional for sandbox checkout. */
     public record PaymentInitResult(String paymentUrl, String transactionRef, String transactionDate) {}
+
+    /** Server-side observation from a verified webhook or authenticated sandbox transaction lookup. */
+    public record SePayTransfer(String eventId, String code, String reference, String bookedAt, BigDecimal amount,
+                                boolean incoming, boolean expectedAccount) {}
 
     public record PaymentVerifyResult(boolean verified, boolean success, String transactionRef,
                                       String transactionNo, String responseCode, BigDecimal amount,
                                       String bankCode) {}
-
-    public record PaymentQueryResult(String status, BigDecimal amount, String transactionNo) {}
-
-    public record PaymentRefundRequest(
-            String transactionRef,
-            long amount,
-            String transactionDate,
-            String transactionNo,
-            String createBy,
-            String ipAddress,
-            String reason
-    ) {}
-
-    public record PaymentRefundResult(boolean success, String responseCode, String message,
-                                      String gatewayTransactionNo) {}
 }

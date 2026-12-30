@@ -18,7 +18,7 @@ public interface WalletPort {
                       String accountName, String accountNumber, String status, OffsetDateTime requestedAt,
                       OffsetDateTime processedAt, UUID processedBy, String rejectionReason,
                       UUID receiptId, String bankTransactionId, String note, OffsetDateTime transferredAt,
-                      UUID transferStartedBy, OffsetDateTime transferStartedAt) {}
+                      UUID transferStartedBy, OffsetDateTime transferStartedAt, boolean sePayPayout) {}
     record TopUp(UUID id, UUID walletId, BigDecimal amount, String transactionRef) {}
 
     List<Account> listAccounts(String ownerRole, UUID ownerUserId);
@@ -29,6 +29,7 @@ public interface WalletPort {
     Withdrawal requestWithdrawal(UUID ownerUserId, String ownerRole, String walletType, BigDecimal amount,
                                  String bankCode, String bankName, String accountName, String accountNumber,
                                  String idempotencyKey);
+    Withdrawal findWithdrawal(UUID id);
     Withdrawal beginWithdrawalTransfer(UUID withdrawalId, UUID adminUserId);
     Withdrawal payWithdrawal(UUID withdrawalId, String bankTransactionId, String note, TransferEvidence evidence, UUID adminUserId);
     Withdrawal rejectWithdrawal(UUID withdrawalId, String reason, boolean noTransferConfirmed, UUID adminUserId);
@@ -41,7 +42,5 @@ public interface WalletPort {
     void creditOnlineDriverEarning(UUID orderId, UUID driverUserId, BigDecimal driverEarning);
     void refundCodAdvanceOnFailure(UUID orderId, UUID driverUserId);
     TopUp createAdvanceTopUp(UUID driverUserId, UUID topUpId, BigDecimal amount, String transactionRef);
-    boolean hasTopUp(String transactionRef);
     boolean completeTopUp(String transactionRef, BigDecimal amount, String gatewayTransactionNo);
-    boolean failTopUp(String transactionRef);
 }

@@ -1,4 +1,6 @@
 .env
+.env.*
+!.env.example
 config/api-keys.json
 src/main/resources/config/api-keys.json
 firebase-service-account.json
@@ -7,3 +9,6 @@ firebase-service-account.json
 target/
 
 foodya-bf729-firebase-adminsdk-fbsvc-475f9d0400.json
+
+# Legacy local SePay configuration
+config/sepay-sandbox.properties

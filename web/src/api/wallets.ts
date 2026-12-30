@@ -48,6 +48,7 @@ export interface WithdrawalRequest {
   transferredAt?: string;
   transferStartedAt?: string;
   transferStartedBy?: string;
+  sePayPayout?: boolean;
 }
 
 export const getWalletAccounts = (ownerRole?: string) =>
@@ -71,3 +72,6 @@ export const beginWithdrawalTransfer = (id: string) =>
 
 export const rejectWithdrawal = (id: string, reason: string, noTransferConfirmed: boolean) =>
   api.post<{ data: WithdrawalRequest }>(`/admin/wallet-withdrawals/${id}/reject`, { reason, noTransferConfirmed });
+
+export const submitSePayPayout = (id: string) =>
+  api.post<{ data: WithdrawalRequest }>(`/admin/wallet-withdrawals/${id}/sepay`);

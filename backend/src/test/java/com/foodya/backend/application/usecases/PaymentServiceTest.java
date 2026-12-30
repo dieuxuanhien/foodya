@@ -49,7 +49,9 @@ class PaymentServiceTest {
         walletPort = mock(WalletPort.class);
         when(transactionPort.withOrderLock(any(), any())).thenAnswer(inv ->
                 inv.getArgument(1, java.util.function.Supplier.class).get());
-        service = new PaymentService(orderManagementPort, orderPaymentPort, transactionPort, gatewayPort, walletPort);
+        service = new PaymentService(orderManagementPort, orderPaymentPort, transactionPort, gatewayPort, walletPort,
+                mock(com.foodya.backend.application.ports.out.SePayPort.class),
+                mock(com.foodya.backend.application.ports.out.SePayReceiptPort.class));
 
         order = Order.builder()
                 .orderCode("ORD-1")
@@ -70,12 +72,12 @@ class PaymentServiceTest {
     @Test
     void initiateCreatesProcessingTransactionForOwnedOrder() {
         PaymentUseCase.PaymentInitiation result = service.initiatePayment(
-                order.getId(), customerId, "VNPAY_QR", "1.2.3.4", null);
+                order.getId(), customerId, "SEPAY", "1.2.3.4", null);
 
         assertThat(result.paymentUrl()).isEqualTo("https://pay?x=1");
         verify(transactionPort).save(argThat(t ->
                 t.getStatus() == PaymentTransactionStatus.PROCESSING
-                        && t.getPaymentMethod() == PaymentMethod.VNPAY
+                        && t.getPaymentMethod() == PaymentMethod.SEPAY
                         && t.getGatewayTxnRef().equals("ORD-1-abcd1234")));
     }
 
@@ -83,37 +85,39 @@ class PaymentServiceTest {
     void initiateRejectsCodAndForeignOrders() {
         assertThatThrownBy(() -> service.initiatePayment(order.getId(), customerId, "COD", "1.2.3.4", null))
                 .isInstanceOf(ValidationException.class);
-        assertThatThrownBy(() -> service.initiatePayment(order.getId(), UUID.randomUUID(), "VNPAY", "1.2.3.4", null))
+        assertThatThrownBy(() -> service.initiatePayment(order.getId(), UUID.randomUUID(), "SEPAY", "1.2.3.4", null))
                 .isInstanceOf(ForbiddenException.class);
     }
 
     @Test
     void successfulCallbackMarksTransactionAndOrderPaid() {
-        PaymentTransaction txn = PaymentTransaction.create(order.getId(), PaymentMethod.VNPAY,
-                PaymentGateway.VNPAY, "ORD-1-abcd1234", 65000, null, null);
+        PaymentTransaction txn = PaymentTransaction.create(order.getId(), PaymentMethod.SEPAY,
+                PaymentGateway.SEPAY, "ORD-1-abcd1234", 65000, null, null);
+        when(transactionPort.findSePayOrderId("ORD-1-abcd1234")).thenReturn(Optional.of(txn.getOrderId()));
         when(transactionPort.findByGatewayTxnRef("ORD-1-abcd1234")).thenReturn(Optional.of(txn));
-        when(gatewayPort.verifyCallback(any())).thenReturn(new PaymentVerifyResult(
+        when(gatewayPort.verifyCallback(any(), any())).thenReturn(new PaymentVerifyResult(
                 true, true, "ORD-1-abcd1234", "123456", "00", new BigDecimal("65000"), "NCB"));
 
-        PaymentUseCase.PaymentCallbackResult result = service.handleCallback(new HashMap<>(Map.of("vnp_ResponseCode", "00")));
+        PaymentUseCase.PaymentCallbackResult result = service.handleCallback(new byte[0], "fixture");
 
         assertThat(result.success()).isTrue();
         assertThat(txn.getStatus()).isEqualTo(PaymentTransactionStatus.COMPLETED);
         assertThat(order.getPaymentStatus()).isEqualTo(PaymentStatus.PAID);
-        assertThat(order.getPaymentMethod()).isEqualTo(PaymentMethod.VNPAY);
+        assertThat(order.getPaymentMethod()).isEqualTo(PaymentMethod.SEPAY);
         verify(orderPaymentPort).save(argThat(p -> p.getPaymentStatus() == PaymentStatus.PAID));
     }
 
     @Test
     void duplicateCallbackIsIdempotent() {
-        PaymentTransaction txn = PaymentTransaction.create(order.getId(), PaymentMethod.VNPAY,
-                PaymentGateway.VNPAY, "REF-1", 65000, null, null);
+        PaymentTransaction txn = PaymentTransaction.create(order.getId(), PaymentMethod.SEPAY,
+                PaymentGateway.SEPAY, "REF-1", 65000, null, null);
         txn.complete("123", "ok");
+        when(transactionPort.findSePayOrderId("REF-1")).thenReturn(Optional.of(txn.getOrderId()));
         when(transactionPort.findByGatewayTxnRef("REF-1")).thenReturn(Optional.of(txn));
-        when(gatewayPort.verifyCallback(any())).thenReturn(new PaymentVerifyResult(
+        when(gatewayPort.verifyCallback(any(), any())).thenReturn(new PaymentVerifyResult(
                 true, true, "REF-1", "123", "00", new BigDecimal("65000"), "NCB"));
 
-        service.handleCallback(new HashMap<>());
+        service.handleCallback(new byte[0], "fixture");
 
         verify(transactionPort, never()).save(any());
         verify(orderManagementPort, never()).save(any());
@@ -122,13 +126,14 @@ class PaymentServiceTest {
 
     @Test
     void failedResponseCodeMarksTransactionFailed() {
-        PaymentTransaction txn = PaymentTransaction.create(order.getId(), PaymentMethod.VNPAY,
-                PaymentGateway.VNPAY, "REF-2", 65000, null, null);
+        PaymentTransaction txn = PaymentTransaction.create(order.getId(), PaymentMethod.SEPAY,
+                PaymentGateway.SEPAY, "REF-2", 65000, null, null);
+        when(transactionPort.findSePayOrderId("REF-2")).thenReturn(Optional.of(txn.getOrderId()));
         when(transactionPort.findByGatewayTxnRef("REF-2")).thenReturn(Optional.of(txn));
-        when(gatewayPort.verifyCallback(any())).thenReturn(new PaymentVerifyResult(
+        when(gatewayPort.verifyCallback(any(), any())).thenReturn(new PaymentVerifyResult(
                 true, false, "REF-2", null, "24", new BigDecimal("65000"), null));
 
-        PaymentUseCase.PaymentCallbackResult result = service.handleCallback(new HashMap<>());
+        PaymentUseCase.PaymentCallbackResult result = service.handleCallback(new byte[0], "fixture");
 
         assertThat(result.success()).isFalse();
         assertThat(txn.getStatus()).isEqualTo(PaymentTransactionStatus.FAILED);
@@ -137,10 +142,10 @@ class PaymentServiceTest {
 
     @Test
     void badSignatureIsRejectedWithoutTouchingState() {
-        when(gatewayPort.verifyCallback(any())).thenReturn(new PaymentVerifyResult(
+        when(gatewayPort.verifyCallback(any(), any())).thenReturn(new PaymentVerifyResult(
                 false, false, "REF-3", null, "00", null, null));
 
-        PaymentUseCase.PaymentCallbackResult result = service.handleCallback(new HashMap<>());
+        PaymentUseCase.PaymentCallbackResult result = service.handleCallback(new byte[0], "fixture");
 
         assertThat(result.verified()).isFalse();
         verify(transactionPort, never()).save(any());
@@ -149,14 +154,15 @@ class PaymentServiceTest {
 
     @Test
     void amountMismatchIsRejectedAndReportedToTheGateway() {
-        PaymentTransaction txn = PaymentTransaction.create(order.getId(), PaymentMethod.VNPAY,
-                PaymentGateway.VNPAY, "REF-AMT", 65000, null, null);
+        PaymentTransaction txn = PaymentTransaction.create(order.getId(), PaymentMethod.SEPAY,
+                PaymentGateway.SEPAY, "REF-AMT", 65000, null, null);
+        when(transactionPort.findSePayOrderId("REF-AMT")).thenReturn(Optional.of(txn.getOrderId()));
         when(transactionPort.findByGatewayTxnRef("REF-AMT")).thenReturn(Optional.of(txn));
         // gateway reports a smaller amount than the order total
-        when(gatewayPort.verifyCallback(any())).thenReturn(new PaymentVerifyResult(
+        when(gatewayPort.verifyCallback(any(), any())).thenReturn(new PaymentVerifyResult(
                 true, true, "REF-AMT", "123", "00", new BigDecimal("1000"), "NCB"));
 
-        PaymentUseCase.PaymentCallbackResult result = service.handleCallback(new HashMap<>());
+        PaymentUseCase.PaymentCallbackResult result = service.handleCallback(new byte[0], "fixture");
 
         assertThat(result.success()).isFalse();
         assertThat(result.status()).isEqualTo(PaymentUseCase.AMOUNT_MISMATCH);
@@ -170,38 +176,38 @@ class PaymentServiceTest {
                 .orderCode("ORD-CANCELLED")
                 .customerUserId(customerId)
                 .status(OrderStatus.CANCELLED)
-                .paymentMethod(PaymentMethod.VNPAY)
+                .paymentMethod(PaymentMethod.SEPAY)
                 .paymentStatus(PaymentStatus.UNPAID)
                 .totalAmount(new BigDecimal("65000"))
                 .build();
         cancelled.setId(UUID.randomUUID());
         when(orderManagementPort.findById(cancelled.getId())).thenReturn(Optional.of(cancelled));
 
-        PaymentTransaction txn = PaymentTransaction.create(cancelled.getId(), PaymentMethod.VNPAY,
-                PaymentGateway.VNPAY, "REF-LATE", 65000, null, null);
+        PaymentTransaction txn = PaymentTransaction.create(cancelled.getId(), PaymentMethod.SEPAY,
+                PaymentGateway.SEPAY, "REF-LATE", 65000, null, null);
         txn.setTransactionDate("20261104120000");
+        when(transactionPort.findSePayOrderId("REF-LATE")).thenReturn(Optional.of(txn.getOrderId()));
         when(transactionPort.findByGatewayTxnRef("REF-LATE")).thenReturn(Optional.of(txn));
-        when(gatewayPort.verifyCallback(any())).thenReturn(new PaymentVerifyResult(
+        when(gatewayPort.verifyCallback(any(), any())).thenReturn(new PaymentVerifyResult(
                 true, true, "REF-LATE", "123", "00", new BigDecimal("65000"), "NCB"));
 
-        PaymentUseCase.PaymentCallbackResult result = service.handleCallback(new HashMap<>());
+        PaymentUseCase.PaymentCallbackResult result = service.handleCallback(new byte[0], "fixture");
 
         assertThat(result.success()).isFalse();
         assertThat(txn.getStatus()).isEqualTo(PaymentTransactionStatus.REFUNDED);
         assertThat(cancelled.getPaymentStatus()).isEqualTo(PaymentStatus.REFUNDED);
         verify(walletPort).creditCustomerRefund(eq(customerId), eq(cancelled.getId()), eq(txn.getId()),
                 eq(BigDecimal.valueOf(65000)), eq("system"), anyString());
-        verify(gatewayPort, never()).refund(any());
     }
 
     @Test
     void refundOrderMarksTransactionAndOrderRefunded() {
-        order.setPaymentMethod(PaymentMethod.VNPAY);
+        order.setPaymentMethod(PaymentMethod.SEPAY);
         order.setPaymentStatus(PaymentStatus.PAID);
         order.setStatus(OrderStatus.CANCELLED);
 
-        PaymentTransaction txn = PaymentTransaction.create(order.getId(), PaymentMethod.VNPAY,
-                PaymentGateway.VNPAY, "REF-OK", 65000, null, null);
+        PaymentTransaction txn = PaymentTransaction.create(order.getId(), PaymentMethod.SEPAY,
+                PaymentGateway.SEPAY, "REF-OK", 65000, null, null);
         txn.complete("123", "ok");
         when(transactionPort.findLatestByOrderIdAndStatus(order.getId(), PaymentTransactionStatus.COMPLETED))
                 .thenReturn(Optional.of(txn));
@@ -217,8 +223,8 @@ class PaymentServiceTest {
 
     @Test
     void refundIsIdempotentWhenAlreadyRefunded() {
-        PaymentTransaction txn = PaymentTransaction.create(order.getId(), PaymentMethod.VNPAY,
-                PaymentGateway.VNPAY, "REF-DONE", 65000, null, null);
+        PaymentTransaction txn = PaymentTransaction.create(order.getId(), PaymentMethod.SEPAY,
+                PaymentGateway.SEPAY, "REF-DONE", 65000, null, null);
         txn.complete("123", "ok");
         txn.refund();
         when(transactionPort.findLatestByOrderIdAndStatus(order.getId(), PaymentTransactionStatus.COMPLETED))
@@ -228,16 +234,15 @@ class PaymentServiceTest {
         PaymentUseCase.PaymentRefundView view = service.refundOrder(order.getId(), "admin", "again");
 
         assertThat(view.refunded()).isTrue();
-        verify(gatewayPort, never()).refund(any());
     }
 
     @Test
     void walletRefundFailureLeavesTransactionCompletedForRetry() {
-        order.setPaymentMethod(PaymentMethod.VNPAY);
+        order.setPaymentMethod(PaymentMethod.SEPAY);
         order.setStatus(OrderStatus.CANCELLED);
         order.setPaymentStatus(PaymentStatus.PAID);
-        PaymentTransaction txn = PaymentTransaction.create(order.getId(), PaymentMethod.VNPAY,
-                PaymentGateway.VNPAY, "REF-FAIL", 65000, null, null);
+        PaymentTransaction txn = PaymentTransaction.create(order.getId(), PaymentMethod.SEPAY,
+                PaymentGateway.SEPAY, "REF-FAIL", 65000, null, null);
         txn.complete("123", "ok");
         when(transactionPort.findLatestByOrderIdAndStatus(order.getId(), PaymentTransactionStatus.COMPLETED))
                 .thenReturn(Optional.of(txn));
@@ -252,8 +257,8 @@ class PaymentServiceTest {
 
     @Test
     void expireStalePaymentsFailsUnconfirmedTransactions() {
-        PaymentTransaction stale = PaymentTransaction.create(order.getId(), PaymentMethod.VNPAY,
-                PaymentGateway.VNPAY, "REF-STALE", 65000, null, null);
+        PaymentTransaction stale = PaymentTransaction.create(order.getId(), PaymentMethod.SEPAY,
+                PaymentGateway.SEPAY, "REF-STALE", 65000, null, null);
         stale.markProcessing("https://pay");
         when(transactionPort.findById(stale.getId())).thenReturn(Optional.of(stale));
         when(transactionPort.findByStatusCreatedBefore(eq(PaymentTransactionStatus.PROCESSING),

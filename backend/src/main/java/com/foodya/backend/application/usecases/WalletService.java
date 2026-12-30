@@ -5,13 +5,12 @@ import com.foodya.backend.application.exception.ForbiddenException;
 import com.foodya.backend.application.exception.NotFoundException;
 import com.foodya.backend.application.exception.ValidationException;
 import com.foodya.backend.application.dto.WalletTopUpView;
-import com.foodya.backend.application.dto.PaymentGatewayDtos.PaymentInitRequest;
 import com.foodya.backend.application.ports.in.WalletUseCase;
-import com.foodya.backend.application.ports.out.PaymentGatewayPort;
 import com.foodya.backend.application.ports.out.OrderManagementPort;
 import com.foodya.backend.application.ports.out.RestaurantPort;
 import com.foodya.backend.application.ports.out.UserAccountPort;
 import com.foodya.backend.application.ports.out.WalletPort;
+import com.foodya.backend.application.ports.out.SePayPort;
 import com.foodya.backend.domain.entities.Order;
 import com.foodya.backend.domain.value_objects.OrderStatus;
 import com.foodya.backend.domain.value_objects.PaymentMethod;
@@ -29,16 +28,16 @@ public class WalletService implements WalletUseCase {
     private final UserAccountPort userAccountPort;
     private final OrderManagementPort orderManagementPort;
     private final RestaurantPort restaurantPort;
-    private final PaymentGatewayPort paymentGatewayPort;
+    private final SePayPort sePay;
 
     public WalletService(WalletPort walletPort, UserAccountPort userAccountPort,
                          OrderManagementPort orderManagementPort, RestaurantPort restaurantPort,
-                         PaymentGatewayPort paymentGatewayPort) {
+                         SePayPort sePay) {
+        this.sePay = sePay;
         this.walletPort = walletPort;
         this.userAccountPort = userAccountPort;
         this.orderManagementPort = orderManagementPort;
         this.restaurantPort = restaurantPort;
-        this.paymentGatewayPort = paymentGatewayPort;
     }
 
     @Override public List<WalletPort.Account> accounts(String ownerRole) {
@@ -81,6 +80,9 @@ public class WalletService implements WalletUseCase {
                 idempotencyKey == null ? null : idempotencyKey.trim());
     }
     @Override public WalletPort.Withdrawal payWithdrawal(UUID id, String bankTransactionId, String note, TransferEvidence evidence, UUID adminUserId) {
+        if (walletPort.findWithdrawal(id).sePayPayout()) {
+            throw new com.foodya.backend.application.exception.ConflictException("Reconcile this transfer through SePay");
+        }
         if (blank(bankTransactionId)) throw invalid("bankTransactionId", "is required after the external transfer succeeds");
         if (evidence == null) throw invalid("bankRecord", "bank transfer details are required");
         validateAmount(evidence.amount());
@@ -148,9 +150,7 @@ public class WalletService implements WalletUseCase {
         validateAmount(amount);
         requireRole(driverUserId, UserRole.DELIVERY);
         UUID topUpId = UUID.randomUUID();
-        String orderCode = "WALLET" + topUpId.toString().replace("-", "").substring(0, 20).toUpperCase();
-        var initiated = paymentGatewayPort.initiate(new PaymentInitRequest(topUpId, orderCode, amount,
-                "Nap tien vi ung Foodya " + orderCode, null, ipAddress, "VNPAY"));
+        var initiated = sePay.createQr(amount, true);
         walletPort.createAdvanceTopUp(driverUserId, topUpId, amount, initiated.transactionRef());
         return new WalletTopUpView(topUpId, initiated.paymentUrl(), initiated.transactionRef(), amount);
     }

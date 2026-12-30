@@ -25,7 +25,7 @@ public class WalletPersistenceAdapter implements WalletPort {
     public WalletPersistenceAdapter(JdbcTemplate jdbc) { this.jdbc = jdbc; }
 
     private static final String WITHDRAWAL_SELECT = """
-            SELECT r.*, COALESCE(p.recipient_name, u.full_name) owner_name, w.wallet_type,
+            SELECT r.*, EXISTS(SELECT 1 FROM sepay_payout_jobs j WHERE j.withdrawal_id=r.id) sepay_payout, COALESCE(p.recipient_name, u.full_name) owner_name, w.wallet_type,
                    p.id receipt_id, p.bank_transaction_id, p.note receipt_note,
                    p.transferred_at receipt_transferred_at
             FROM wallet_withdrawal_requests r
@@ -138,6 +138,8 @@ public class WalletPersistenceAdapter implements WalletPort {
     @Transactional
     public Withdrawal payWithdrawal(UUID withdrawalId, String bankTransactionId, String note, TransferEvidence evidence, UUID adminUserId) {
         Withdrawal req = lockWithdrawal(withdrawalId);
+        if (req.sePayPayout() && dbProofMissing(withdrawalId, bankTransactionId, adminUserId))
+            throw new ConflictException("Wait for both SePay movements to be confirmed");
         if (evidence == null || !evidence.matches(req.bankCode(), req.accountNumber(), req.accountName(), req.amount())) {
             throw new ConflictException("Bank record does not match the withdrawal. Verify the transfer before recording it.");
         }
@@ -169,6 +171,7 @@ public class WalletPersistenceAdapter implements WalletPort {
     @Transactional
     public Withdrawal rejectWithdrawal(UUID withdrawalId, String reason, boolean noTransferConfirmed, UUID adminUserId) {
         Withdrawal req = lockWithdrawal(withdrawalId);
+        if (req.sePayPayout()) throw new ConflictException("Reconcile both SePay movements before releasing funds");
         if (!"PENDING".equals(req.status()) && !"PROCESSING".equals(req.status())) throw new ConflictException("only pending or processing withdrawals can be rejected");
         if ("PROCESSING".equals(req.status()) && !noTransferConfirmed) {
             throw new ConflictException("Verify that no money was sent before releasing the reserved balance");
@@ -317,30 +320,14 @@ public class WalletPersistenceAdapter implements WalletPort {
         TopUp topUp = rows.get(0);
         String status = jdbc.queryForObject("SELECT status FROM wallet_top_ups WHERE id=?", String.class, topUp.id());
         if (topUp.amount().compareTo(amount) != 0) return false;
-        if ("COMPLETED".equals(status)) return true;
         if (!"PENDING".equals(status)) return false;
         Account wallet = lockAccount(topUp.walletId());
         BigDecimal after = wallet.balance().add(topUp.amount());
         jdbc.update("UPDATE wallet_accounts SET balance=?,updated_at=CURRENT_TIMESTAMP WHERE id=?", after, topUp.walletId());
-        addTransaction(topUp.walletId(), "VNPAY_TOPUP", topUp.amount(), after, null, null,
-                "vnpay-topup:" + topUp.id(), "VNPay wallet advance top-up " + gatewayTransactionNo);
+        addTransaction(topUp.walletId(), "SEPAY_TOPUP", topUp.amount(), after, null, null,
+                "sepay-topup:" + topUp.id(), "Wallet advance top-up " + gatewayTransactionNo);
         jdbc.update("UPDATE wallet_top_ups SET status='COMPLETED',gateway_transaction_no=?,completed_at=CURRENT_TIMESTAMP WHERE id=?", gatewayTransactionNo, topUp.id());
         return true;
-    }
-
-    @Override
-    public boolean hasTopUp(String transactionRef) {
-        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM wallet_top_ups WHERE gateway_transaction_ref=?", Integer.class, transactionRef);
-        return count != null && count > 0;
-    }
-
-    @Override
-    @Transactional
-    public boolean failTopUp(String transactionRef) {
-        int changed = jdbc.update("UPDATE wallet_top_ups SET status='FAILED',completed_at=CURRENT_TIMESTAMP WHERE gateway_transaction_ref=? AND status='PENDING'", transactionRef);
-        if (changed > 0) return true;
-        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM wallet_top_ups WHERE gateway_transaction_ref=?", Integer.class, transactionRef);
-        return count != null && count > 0;
     }
 
     private UUID ensureWallet(UUID ownerId, String ownerRole, String walletType) {
@@ -365,13 +352,22 @@ public class WalletPersistenceAdapter implements WalletPort {
         UUID high = low.equals(firstId) ? secondId : firstId;
         return new Account[]{lockAccount(low), lockAccount(high)};
     }
+    private boolean dbProofMissing(UUID id, String transaction, UUID admin) {
+        return jdbc.queryForObject("""
+                SELECT count(*) FROM sepay_payout_jobs WHERE withdrawal_id=? AND debit_id IS NOT NULL
+                AND credit_id IS NOT NULL AND CONCAT('SEPAY-', CAST(credit_id AS VARCHAR))=? AND actor=?
+                """,Integer.class,id,transaction,admin) != 1;
+    }
+
     private Withdrawal lockWithdrawal(UUID id) {
         if (jdbc.queryForList("SELECT id FROM wallet_withdrawal_requests WHERE id=? FOR UPDATE", UUID.class, id).isEmpty())
             throw new NotFoundException("withdrawal request not found");
         return findWithdrawal(id);
     }
-    private Withdrawal findWithdrawal(UUID id) {
-        return jdbc.queryForObject(WITHDRAWAL_SELECT + " WHERE r.id=?", (rs, n) -> withdrawal(rs), id);
+    @Override
+    public Withdrawal findWithdrawal(UUID id) {
+        return jdbc.query(WITHDRAWAL_SELECT + " WHERE r.id=?", (rs, n) -> withdrawal(rs), id).stream()
+                .findFirst().orElseThrow(() -> new NotFoundException("withdrawal request not found"));
     }
     private void addTransaction(UUID walletId, String type, BigDecimal amount, BigDecimal balanceAfter,
                                 UUID orderId, UUID counterpartyId, String operationKey, String description) {
@@ -383,7 +379,7 @@ public class WalletPersistenceAdapter implements WalletPort {
     }
     private static Withdrawal withdrawal(ResultSet rs) throws SQLException {
         return new Withdrawal(uuid(rs,"id"), uuid(rs,"wallet_id"), uuid(rs,"owner_user_id"), rs.getString("owner_name"), rs.getString("owner_role"), rs.getString("wallet_type"), rs.getBigDecimal("amount"), rs.getString("bank_code"), rs.getString("bank_name"), rs.getString("account_name"), rs.getString("account_number"), rs.getString("status"), date(rs,"requested_at"), date(rs,"processed_at"), uuid(rs,"processed_by"), rs.getString("rejection_reason"), uuid(rs,"receipt_id"), rs.getString("bank_transaction_id"), rs.getString("receipt_note"), date(rs,"receipt_transferred_at"),
-                uuid(rs, "transfer_started_by"), date(rs, "transfer_started_at"));
+                uuid(rs, "transfer_started_by"), date(rs, "transfer_started_at"), rs.getBoolean("sepay_payout"));
     }
     private static UUID uuid(ResultSet rs, String col) throws SQLException { return rs.getObject(col, UUID.class); }
     private static OffsetDateTime date(ResultSet rs, String col) throws SQLException { var ts = rs.getTimestamp(col); return ts == null ? null : ts.toInstant().atOffset(ZoneOffset.UTC); }

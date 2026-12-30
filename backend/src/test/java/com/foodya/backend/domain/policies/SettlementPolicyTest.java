@@ -42,7 +42,7 @@ class SettlementPolicyTest {
 
     @Test
     void merchantGetsSubtotalMinusCommission() {
-        SettlementLine line = SettlementPolicy.lineFor(order(OrderStatus.SUCCESS, PaymentMethod.VNPAY), PayeeType.MERCHANT);
+        SettlementLine line = SettlementPolicy.lineFor(order(OrderStatus.SUCCESS, PaymentMethod.SEPAY), PayeeType.MERCHANT);
 
         assertThat(line.grossAmount()).isEqualByComparingTo("100000");
         assertThat(line.platformFeeAmount()).isEqualByComparingTo("15000");
@@ -52,7 +52,7 @@ class SettlementPolicyTest {
 
     @Test
     void driverOnAPaidOnlineOrderIsOwedTheirFullEarning() {
-        SettlementLine line = SettlementPolicy.lineFor(order(OrderStatus.SUCCESS, PaymentMethod.VNPAY), PayeeType.DRIVER);
+        SettlementLine line = SettlementPolicy.lineFor(order(OrderStatus.SUCCESS, PaymentMethod.SEPAY), PayeeType.DRIVER);
 
         assertThat(line.grossAmount()).isEqualByComparingTo("15000");
         assertThat(line.cashCollectedAmount()).isEqualByComparingTo("0");
@@ -70,7 +70,7 @@ class SettlementPolicyTest {
 
     @Test
     void aShippingMarginReducesTheDriverShare() {
-        Order o = order(OrderStatus.SUCCESS, PaymentMethod.VNPAY);
+        Order o = order(OrderStatus.SUCCESS, PaymentMethod.SEPAY);
         o.setShippingFeeMarginAmount(new BigDecimal("2000"));
 
         SettlementLine line = SettlementPolicy.lineFor(o, PayeeType.DRIVER);
@@ -81,7 +81,7 @@ class SettlementPolicyTest {
 
     @Test
     void totalsDecideTheDirection() {
-        SettlementLine payout = SettlementPolicy.lineFor(order(OrderStatus.SUCCESS, PaymentMethod.VNPAY), PayeeType.DRIVER);
+        SettlementLine payout = SettlementPolicy.lineFor(order(OrderStatus.SUCCESS, PaymentMethod.SEPAY), PayeeType.DRIVER);
         SettlementPolicy.Totals paid = SettlementPolicy.totals(List.of(payout));
         assertThat(paid.direction()).isEqualTo(SettlementDirection.PAYOUT);
         assertThat(paid.netAmount()).isEqualByComparingTo("15000");
@@ -94,7 +94,7 @@ class SettlementPolicyTest {
 
     @Test
     void cashAndEarningsInTheSameSettlementNetOff() {
-        SettlementLine paidEarning = SettlementPolicy.lineFor(order(OrderStatus.SUCCESS, PaymentMethod.VNPAY), PayeeType.DRIVER);
+        SettlementLine paidEarning = SettlementPolicy.lineFor(order(OrderStatus.SUCCESS, PaymentMethod.SEPAY), PayeeType.DRIVER);
         SettlementLine codOrder = SettlementPolicy.lineFor(order(OrderStatus.SUCCESS, PaymentMethod.COD), PayeeType.DRIVER);
 
         SettlementPolicy.Totals net = SettlementPolicy.totals(List.of(paidEarning, codOrder));
@@ -108,10 +108,10 @@ class SettlementPolicyTest {
     @Test
     void onlyDeliveredOrdersCountAndRefundedOrdersSkipTheMerchant() {
         PaymentStatus refunded = PaymentStatus.REFUNDED;
-        Order cancelled = order(OrderStatus.CANCELLED, PaymentMethod.VNPAY);
-        Order refundedOrder = order(OrderStatus.SUCCESS, PaymentMethod.VNPAY);
+        Order cancelled = order(OrderStatus.CANCELLED, PaymentMethod.SEPAY);
+        Order refundedOrder = order(OrderStatus.SUCCESS, PaymentMethod.SEPAY);
         refundedOrder.setPaymentStatus(refunded);
-        Order delivered = order(OrderStatus.SUCCESS, PaymentMethod.VNPAY);
+        Order delivered = order(OrderStatus.SUCCESS, PaymentMethod.SEPAY);
 
         assertThat(SettlementPolicy.isPayable(cancelled, PayeeType.MERCHANT)).isFalse();
         assertThat(SettlementPolicy.isPayable(refundedOrder, PayeeType.MERCHANT)).isFalse();
@@ -122,7 +122,7 @@ class SettlementPolicyTest {
 
     @Test
     void ordersWithoutADriverNeverPayADriver() {
-        Order noDriver = order(OrderStatus.SUCCESS, PaymentMethod.VNPAY);
+        Order noDriver = order(OrderStatus.SUCCESS, PaymentMethod.SEPAY);
         noDriver.setDriverUserId(null);
 
         assertThat(SettlementPolicy.isPayable(noDriver, PayeeType.DRIVER)).isFalse();

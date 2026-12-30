@@ -19,6 +19,10 @@ public interface PaymentTransactionRepository extends JpaRepository<PaymentTrans
     @Query("SELECT o FROM OrderPersistenceModel o WHERE o.id = ?1")
     Optional<OrderPersistenceModel> lockOrder(UUID orderId);
 
+    @Query("SELECT t.orderId FROM PaymentTransactionPersistenceModel t WHERE t.gatewayTxnRef = ?1 "
+            + "AND t.gateway = com.foodya.backend.domain.value_objects.PaymentGateway.SEPAY")
+    Optional<UUID> findSePayOrderId(String code);
+
     Optional<PaymentTransactionPersistenceModel> findByGatewayTxnRef(String gatewayTxnRef);
 
     Optional<PaymentTransactionPersistenceModel> findFirstByOrderIdOrderByCreatedAtDesc(UUID orderId);

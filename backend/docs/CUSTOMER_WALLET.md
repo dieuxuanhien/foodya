@@ -1,8 +1,8 @@
 # Ví hoàn tiền của khách hàng
 
-Đơn VNPay đã thu tiền được hoàn toàn bộ vào ví Foodya khi bị hủy hoặc giao thất bại. Nếu VNPay xác nhận sau khi đơn đã đóng, hệ thống vẫn ghi có cho khách. Admin cũng có thể hoàn khoản thanh toán đã xác nhận của đơn đã giao bằng `POST /api/v1/admin/orders/{orderId}/refund`. Với đơn đang xử lý, cần đóng đơn trước khi hoàn. Kiểm tra trường `data.refunded` trong phản hồi.
+Đơn SePay đã thu tiền được hoàn toàn bộ vào ví Foodya nếu bị hủy hoặc giao thất bại. Admin có thể hoàn tiền đơn đã giao bằng `POST /api/v1/admin/orders/{orderId}/refund`. Đơn đang xử lý cần đóng trước khi hoàn. Kiểm tra `data.refunded`.
 
-Mỗi khoản thu được hoàn tối đa một lần. Nếu có khoản thu VNPay thứ hai hoặc khoản thu đến sau khi tài xế đã lấy đơn COD, hệ thống hoàn riêng khoản thu đó và giữ nguyên thanh toán gốc. COD giao thất bại khi chưa thu tiền khách chỉ hoàn phần ứng của tài xế.
+Mỗi khoản thu chỉ được hoàn một lần. Nếu IPN checkout xác nhận sau khi đơn đóng hoặc đã thu COD, khoản thu đó được hoàn vào ví. Với QR ngân hàng trực tiếp, webhook sai số tiền, đến sau khi đóng đơn hoặc ghi nhận khoản thứ hai được lưu để đối chiếu thủ công. Xem [hướng dẫn SePay Sandbox](SEPAY_SANDBOX.md).
 
 ## API cho ứng dụng
 

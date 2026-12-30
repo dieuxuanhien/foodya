@@ -29,8 +29,8 @@ public final class WalletApiDtos {
                              String accountName, String accountNumber, String status, OffsetDateTime requestedAt,
                              OffsetDateTime processedAt, UUID processedBy, String rejectionReason,
                              UUID receiptId, String bankTransactionId, String note, OffsetDateTime transferredAt,
-                             UUID transferStartedBy, OffsetDateTime transferStartedAt) {
-        public static Withdrawal from(WalletPort.Withdrawal w) { return new Withdrawal(w.id(),w.walletId(),w.ownerUserId(),w.ownerName(),w.ownerRole(),w.walletType(),w.amount(),w.bankCode(),w.bankName(),w.accountName(),w.accountNumber(),w.status(),w.requestedAt(),w.processedAt(),w.processedBy(),w.rejectionReason(),w.receiptId(),w.bankTransactionId(),w.note(),w.transferredAt(), w.transferStartedBy(), w.transferStartedAt()); }
+                             UUID transferStartedBy, OffsetDateTime transferStartedAt, boolean sePayPayout) {
+        public static Withdrawal from(WalletPort.Withdrawal w) { return new Withdrawal(w.id(),w.walletId(),w.ownerUserId(),w.ownerName(),w.ownerRole(),w.walletType(),w.amount(),w.bankCode(),w.bankName(),w.accountName(),w.accountNumber(),w.status(),w.requestedAt(),w.processedAt(),w.processedBy(),w.rejectionReason(),w.receiptId(),w.bankTransactionId(),w.note(),w.transferredAt(), w.transferStartedBy(), w.transferStartedAt(), w.sePayPayout()); }
     }
     public record RequestWithdrawal(@NotNull @DecimalMin(value="1") BigDecimal amount,
                                     @NotBlank @Size(max=32) String bankCode,

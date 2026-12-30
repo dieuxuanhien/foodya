@@ -39,10 +39,21 @@ import org.springframework.context.annotation.Configuration;
 @EnableConfigurationProperties({
 	SecretSourcesProperties.class,
 	SecurityProperties.class,
-	RateLimitProperties.class,
-	VNPayProperties.class
+	RateLimitProperties.class
 })
 public class AppConfig {
+    @Bean
+    public SePayPayoutService sePayPayoutService(WalletPort wallets, PayoutJobsPort jobs, SePayPayoutPort bank,
+            com.foodya.backend.application.ports.in.NotificationUseCase notifications,
+            @org.springframework.beans.factory.annotation.Value("${foodya.sepay.sandbox-enabled:false}") boolean enabled,
+            @org.springframework.beans.factory.annotation.Value("${foodya.payout.mode:MANUAL}") String mode,
+            @org.springframework.beans.factory.annotation.Value("${foodya.payout.auto-limit:500000}") java.math.BigDecimal limit,
+            @org.springframework.beans.factory.annotation.Value("${foodya.payout.max-retries:3}") int retries,
+            @org.springframework.beans.factory.annotation.Value("${foodya.payout.actor:}") String actor) {
+        return new SePayPayoutService(wallets,jobs,bank,notifications,enabled ? mode : "MANUAL",limit,retries,
+                actor.isBlank() ? null : java.util.UUID.fromString(actor));
+    }
+
 
 	@Bean
 	public AuthService authService(
@@ -399,8 +410,8 @@ public class AppConfig {
 			UserAccountPort userAccountPort,
 			OrderManagementPort orderManagementPort,
 			RestaurantPort restaurantPort,
-			PaymentGatewayPort paymentGatewayPort) {
-		return new WalletService(walletPort, userAccountPort, orderManagementPort, restaurantPort, paymentGatewayPort);
+			SePayPort sePay) {
+		return new WalletService(walletPort, userAccountPort, orderManagementPort, restaurantPort, sePay);
 	}
 
 	@Bean
@@ -429,8 +440,8 @@ public class AppConfig {
 			OrderPaymentPort orderPaymentPort,
 			PaymentTransactionPort paymentTransactionPort,
 			PaymentGatewayPort paymentGatewayPort,
-			WalletPort walletPort) {
-		return new PaymentService(orderManagementPort, orderPaymentPort, paymentTransactionPort, paymentGatewayPort, walletPort);
+			WalletPort walletPort, SePayPort sePay, SePayReceiptPort receipts) {
+		return new PaymentService(orderManagementPort, orderPaymentPort, paymentTransactionPort, paymentGatewayPort, walletPort, sePay, receipts);
 	}
 
 	/**

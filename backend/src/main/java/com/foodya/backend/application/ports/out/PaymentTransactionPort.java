@@ -20,6 +20,9 @@ public interface PaymentTransactionPort {
 
     Optional<PaymentTransaction> findByGatewayTxnRef(String gatewayTxnRef);
 
+    /** Project only the order id so the first entity read happens after acquiring the order lock. */
+    Optional<UUID> findSePayOrderId(String code);
+
     Optional<PaymentTransaction> findLatestByOrderId(UUID orderId);
 
     /** The most recent transaction for the order that reached the given status. */

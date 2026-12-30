@@ -211,7 +211,7 @@ export default function OrdersPage() {
                     </div>
                   </div>
                   {refund.isSuccess ? <p role="status">{refund.data.message}</p> :
-                    orderDetail.paymentMethod === 'VNPAY' && orderDetail.paymentStatus === 'PAID' &&
+                    ['SEPAY', 'LEGACY_ONLINE'].includes(orderDetail.paymentMethod ?? '') && orderDetail.paymentStatus === 'PAID' &&
                     ['SUCCESS','CANCELLED','FAILED'].includes(orderDetail.status) && (
                       <div className="form-group">
                         <label htmlFor="refund-reason" className="form-label">Reason for full wallet refund</label>

@@ -1,0 +1,8 @@
+.env
+.env.*
+config/
+**/firebase-service-account.json
+**/*firebase-adminsdk*.json
+**/api-keys.json
+target/
+.git/
